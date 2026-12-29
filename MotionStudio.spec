@@ -9,10 +9,10 @@ from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, 
                                                    VarFileInfo, VarStruct, VSVersionInfo)
 
 root = Path(SPECPATH)
-if not (root / 'motionstudio' / 'app' / 'main_window.py').is_file():
-    raise RuntimeError('Missing the motionstudio package next to MotionStudio.spec.')
-# The built file is ArmChair-v<version>.exe (the name shown in the app is core/about.APP_NAME).
-version = re.search(r"__version__ = '([0-9.]+)'", (root / 'motionstudio' / '__init__.py').read_text()).group(1)
+if not (root / 'armchair' / 'bootstrap.py').is_file():
+    raise RuntimeError('Missing the armchair package next to MotionStudio.spec.')
+# The built file is ArmChair-v<version>.exe (the name shown in the app is armchair.APP_NAME).
+version = re.search(r"__version__ = '([0-9.]+)'", (root / 'armchair' / '__init__.py').read_text()).group(1)
 name = f'ArmChair-v{version}'
 numbers = (*map(int, version.split('.')), 0)
 file_version = VSVersionInfo(
@@ -41,11 +41,11 @@ robot_assets = [(str(p), 'assets/robots') for p in (root / 'assets' / 'robots').
 a = Analysis(
     [str(root / 'main.py')], pathex=[str(root)],
     binaries=[], datas=robot_assets + tk_data + collect_data_files('numba')
-        + [(str(root / 'motionstudio' / 'reporting' / 'apex_logo.png'), 'motionstudio/reporting')],  # PDF header
+        + [(str(root / 'armchair' / 'adapters' / 'pdf' / 'apex_logo.png'), 'armchair/adapters/pdf')],  # PDF header
     hiddenimports=['matplotlib.backends.backend_tkagg', 'matplotlib.backends.backend_pdf',
                    'PIL._tkinter_finder', 'PIL._imagingtk', *collect_submodules('asyncssh'),
-                   # Pages are imported when first opened; collect every module explicitly.
-                   *collect_submodules('motionstudio')],
+                   # Pages and adapters are imported when first used; collect every module explicitly.
+                   *collect_submodules('armchair')],
     hookspath=[], hooksconfig={'matplotlib': {'backends': ['TkAgg']}},
     runtime_hooks=[], excludes=['pytest', 'IPython', 'trimesh', 'collada', 'fast_simplification', 'scipy', 'yaml'], noarchive=False,
 )

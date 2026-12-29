@@ -11,10 +11,11 @@ On Linux use a virtual display instead: xvfb-run -a <command>.
 """
 import ctypes
 from ctypes import wintypes
+import os
 import subprocess
 import sys
 
-DESKTOP = 'URMotionStudioTests'
+DESKTOP = f'ArmChairTests-{os.getpid()}'  # one per run, so parallel runs do not take each other's focus
 
 
 class STARTUPINFO(ctypes.Structure):

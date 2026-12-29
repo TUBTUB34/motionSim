@@ -17,7 +17,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from motionstudio.remote.stream import READ_SIZE, PIPELINE_REQUESTS, copy_remote
+from armchair.adapters.ssh.copy import READ_SIZE, PIPELINE_REQUESTS, copy_remote
 
 
 class SimulatedSFTP(io.BytesIO):

@@ -13,8 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import paramiko
 from tests.test_fast_transfer import start_server
-from motionstudio.remote import fast_transfer
-from motionstudio.remote.stream import copy_remote
+from armchair.adapters.ssh import fast
+from armchair.adapters.ssh.copy import copy_remote
 
 
 def start_proxy(target_port, one_way_delay, rate_bytes):
@@ -83,7 +83,7 @@ def main():
                 copy_remote(remote, io.BytesIO(), size)
             row.append(time.perf_counter() - t)
             for compress in (False, True):
-                session = fast_transfer.FastSFTP.connect('127.0.0.1', 'root', 'robot-password', key, port=proxy, compress=compress)
+                session = fast.FastSFTP.connect('127.0.0.1', 'root', 'robot-password', key, port=proxy, compress=compress)
                 t = time.perf_counter()
                 with session.open('/' + label) as remote:
                     copy_remote(remote, io.BytesIO(), size)

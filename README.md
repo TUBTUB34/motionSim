@@ -11,7 +11,8 @@ The window opens maximized; **F11** switches full screen. Start from **Home** fo
 shortcuts and a summary of loaded evidence or ongoing work. The navigation bar across
 the top holds **Simulator**, **Live monitor**, **Flight reports**, **Logs**, **Reports**,
 **Backups**, **Checklist** and **Help**; the status bar at the bottom shows the robot
-connection and the Dark mode switch. Switching pages preserves the selected files,
+connection, running work and the active project. **Settings** (Ctrl+,) holds the working folder, projects,
+theme and text size. Switching pages preserves the selected files,
 results, filters, recordings and ongoing transfers. Reports has separate **Program
 Checker** and **Robot Status** tabs; Flight reports has analysis and robot retrieval tabs.
 The visual direction follows the reference screenshots in `assets/Screenshots of what i want/`.
@@ -44,8 +45,7 @@ automatically. IPv4 and IPv6 are supported; duplicates appear only once. The fir
 saved address is shown when the app starts again. Choose **Forget** on the Connection
 screen to remove the selected address from the list; this does not disconnect a robot.
 
-Use **Dark mode** in the status bar at the bottom of the window to switch between dark and
-light appearance. The choice is saved immediately and restored on restart. Open
+Open **Settings** to switch between dark and light appearance and to choose the text size. The choice is saved immediately and restored on restart. Open
 pages, charts, playback position and ongoing work remain available when you switch.
 PDF reports keep their print palette.
 
@@ -124,8 +124,8 @@ loaded log, independently of chart filters. Closing the log window retains its
 data until you exit the application. An unsuccessful load retains the previous log.
 
 The parser, incident deduplication, monitored codes and joint diagnostic summaries
-are maintained in this repository's `motionstudio/logs/parser.py`, with chart aggregation in
-`motionstudio/logs/data.py`. Counts represent monitored joint and selected controller incidents,
+are maintained in `armchair/domain/log_events.py`, with chart aggregation in
+`armchair/domain/log_charts.py`. Counts represent monitored joint and selected controller incidents,
 not all controller messages or failure predictions. C150–152 safety-limit proximity
 and subtype-specific C171 blend warnings appear under **Controller**, without being
 attributed to a joint. The joint overview remains separate. Missing joint mappings and
@@ -221,7 +221,7 @@ PDF export, retrieval controls, transfer helper and robot renderer. You can repe
 it with `ArmChair-v<version>.exe --smoke-test` (exit code 0
 means success). It never connects to a robot and uses temporary preferences, leaving
 your saved addresses and appearance intact.
-The desktop log parser is included in `motionstudio/logs/parser.py`; no separate
+The desktop log parser is included in `armchair/domain/log_events.py`; no separate
 graph-generator checkout or Git submodule is required to run, test or package the
 log page. The retired `Vibe_UR_Graph_generator/` directory is ignored if present,
 so pre-existing local edits can be kept without maintaining a second repository.
@@ -263,7 +263,7 @@ Dark mode follows the supplied reference screenshots: near-black canvases, navy
 panels, fine slate borders and cyan focus. Light mode uses pale panels, white inputs,
 dark text and blue focus. Both use compact native controls. Connection setup, the robot catalog, simulator, Status, View
 options, all log tabs, flight playback, and application confirmation/error dialogs
-share `motionstudio/ui/theme.py` tokens and components. Charts retain distinct series colors;
+share `armchair/desktop/kit/theme.py` tokens and components. Charts retain distinct series colors;
 recorded actual/target traces remain blue and lime. The theme uses the existing
 Pillow dependency and ships inside the Windows executable.
 
@@ -362,12 +362,11 @@ and 4 MiB per context file, with visible errors instead of silent truncation.
 Recording ZIPs are user data and are not bundled into the Windows executable;
 select their folder with **Folder…** or use **Open…** for a single file.
 
-### Retrieve reports from a connected robot
+### Retrieve reports from a robot
 
-Connect the main viewer to the robot, open **Flight reports**, then choose
-**Retrieve from robot…**. The retrieval window uses the active robot address and SSH
-credentials, with the same host-key verification as existing transfers. Enter
-SSH credentials there if the connection was opened without them. Credentials
+Open **Flight reports → Retrieve from robot**. The page uses the connected robot's address and SSH
+credentials; without a live connection, enter them there. Host-key verification is the same as for
+every other transfer. Credentials
 remain in memory. The default remote folder, `/root/flightreports`, is evidenced
 by the supplied recordings and UR's service documentation; it can be edited
 for a configured robot installation.
@@ -406,7 +405,7 @@ requests of 32 KiB, or 1 MiB per window. Previously, logs used serial reads whil
 flights and backups pipelined 16 requests. The shared helper overlaps request
 waits without queueing an entire archive in memory. Growing logs still include
 appended bytes within the 64 MiB limit; recordings and archives retain strict
-size checks. Installation SCP already streams data and now uses a 256 KiB receive
+size checks. Installation files use the same verified SFTP download; version 2 used SCP with a 256 KiB receive
 buffer and a 60-second idle timeout, allowing large files to keep progressing.
 
 Run the reproducible offline comparison with:
@@ -449,27 +448,25 @@ python main.py
 On Windows, install Python with Tcl/Tk support and activate with
 `.venv\Scripts\activate` instead.
 
-Tests: `python -m unittest discover -s tests` (desktop UI tests run only with
-`MOTIONSIM_UI_TESTS=1`).
+Tests: `python -m unittest discover -s tests/rebuild -t .` (tests that open windows run only with
+`MOTIONSIM_UI_TESTS=1`; from WSL use `scripts/ui_tests.py`, which runs them on hidden Windows desktops).
 
 ## Project layout
 
-`main.py` only starts the app; the code is the `motionstudio` package:
+`main.py` only starts the app; the code is the `armchair` package. [docs/spec](docs/spec) says what the
+application must do (Gherkin scenarios) and [docs/architecture.md](docs/architecture.md) how it is built:
 
-| Package | Holds |
+| Layer | Holds |
 |---|---|
-| `core` | Robot domain without UI or network: kinematics, telemetry, installation files, robot meshes, tools, recorded-motion playback, data folders, the Matplotlib render lock |
-| `ui` | Shared Tk toolkit: theme, dialogs, page panel, saved addresses, chart styling and chart canvas |
-| `remote` | SSH: connection settings, host-key trust, the shared SSH job, streamed and AsyncSSH downloads, installation download |
-| `reporting` | The A4 frame every PDF report is drawn on |
-| `viewer` | The 3D robot view, mounting and recorded playback |
-| `live`, `flight`, `logs`, `programs`, `diagnostics`, `backup`, `commissioning` | One package per feature, split into data/analysis, `transfer`, `pdf` and `view` (page) modules |
-| `app` | Composition root: main window, navigation shell, Home, Help, preferences, packaged smoke check |
+| `domain` | What is true about robots, recordings, logs and programs: pure rules without files, network or windows |
+| `application` | What a user can do: jobs, the robot connection, projects, downloads, collection, playback |
+| `adapters` | RTDE, SSH, local files and PDFs |
+| `desktop` | The Tk window: shell, pages, 3D viewer, charts and shared widgets |
+| `bootstrap.py` | Wires the four together |
 
-`tests/test_architecture.py` enforces the dependency rules: shared packages never
-import features or `app`; a feature uses another feature only where the domain links
-them (for example Robot Status reads flight recordings and logs) and never its pages;
-only `app` wires pages together.
+`tests/rebuild` holds its tests. They fail when a module imports against the layer rules or a scenario has no test.
+`motionstudio` and the tests directly in `tests/` are version 2, kept as the reference for the parity tests
+(`tests/rebuild/test_parity_*.py`) until version 3 has run against real robots.
 
 ## Simulator and Status tabs
 

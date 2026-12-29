@@ -1,7 +1,36 @@
 # Changelog
 
-Versions follow `motionstudio/__init__.py` (`__version__`). Each release is tagged `v<version>` in git, and the
+Versions follow `armchair/__init__.py` (`__version__`). Each release is tagged `v<version>` in git, and the
 Windows build is `dist/ArmChair-v<version>.exe`.
+
+## 3.0.0 (unreleased)
+
+Rebuilt from the ground up from a written specification (`docs/spec`) on a new architecture (`docs/architecture.md`).
+Settings, projects, recordings, downloads and checklists from version 2 open unchanged.
+
+- Flight reports can be retrieved without a live connection: enter the robot's login on the page.
+- PDF exports, program searches and log exports can be cancelled. Every running task is named in the footer.
+- Playback, view options and mounting are shared by every 3D view. Playback continues while you use another page.
+- Robot Status hot spots name the script lines where the robot stopped.
+- Program Checker: advanced settings take the place of the results while open, so both fit a small window.
+- A stalled download is reported after 60 seconds without data, not up to 30 seconds later.
+
+Fixed:
+
+- A recording saved after connecting to another robot was labelled with that robot's model, address and installation.
+- Declining an unknown SSH key could ask again up to three times.
+- "Archive incomplete" could hide the robot's real error message.
+- A changed robot identity made every remaining download of a batch fail one by one.
+- Local folder paths could appear in the client's Robot Status PDF.
+- Recordings without telemetry are now listed in Robot Status instead of being left out silently.
+- Program Check read the time argument of `speedj` and `speedl` as a velocity.
+- Log CSV exports missed formulas that start with a space.
+- Robot Status counted a code that stopped two joints at once for only one of them, so the other could be rated Good.
+- Robot Status counted events twice when copies of one robot's log lay in different subfolders.
+- Recordings from controllers set to a zone such as EST or PST never matched the log.
+- A log that grew while the robot archived it failed the whole backup. The backup is now saved and names the file.
+- A full disk or a robot restart now ends a live recording with the reason.
+- Dollar signs in program names or messages could break a PDF report.
 
 ## 2.1.0 (2026-11-20)
 

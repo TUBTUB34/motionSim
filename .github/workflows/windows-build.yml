@@ -14,12 +14,13 @@ jobs:
       - name: Test desktop and simulator with mocked robot
         env:
           MOTIONSIM_UI_TESTS: '1'
-        run: python -m unittest discover -s tests
+        run: python -m unittest discover -s tests/rebuild -t .
       - run: python -m PyInstaller --noconfirm --clean MotionStudio.spec
       - name: Smoke test the standalone executable
         shell: pwsh
         run: |
-          $process = Start-Process -FilePath dist/URMotionStudio.exe -ArgumentList '--smoke-test' -PassThru
+          $exe = (Get-ChildItem dist/ArmChair-v*.exe).FullName
+          $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
           if (-not $process.WaitForExit(120000)) {
             $process.Kill()
             throw 'Packaged application timed out'
@@ -27,5 +28,5 @@ jobs:
           if ($process.ExitCode -ne 0) { throw 'Packaged application smoke test failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: URMotionStudio-Windows-x64
-          path: dist/URMotionStudio.exe
+          name: ArmChair-Windows-x64
+          path: dist/ArmChair-v*.exe
