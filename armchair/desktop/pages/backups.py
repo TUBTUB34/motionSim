@@ -1,17 +1,21 @@
-"""Back up robot data. Opening this page never touches the robot."""
-from pathlib import Path
+"""Back up one or more robots into the project. Opening this page never touches a robot."""
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
-from armchair.application.backups import CONTENTS, back_up, backup_filename, backup_sources, unique_destination
-from armchair.application.jobs import Cancelled
-from armchair.application.ports import FLIGHT_FOLDER, LOG_PATH
+from armchair.application.backups import back_up, parse_addresses
+from armchair.application.jobs import Refused
+from armchair.application.ports import FLIGHT_FOLDER, LOG_PATH, Credentials
+from armchair.application.robot_link import DEFAULT_USERNAME
+from armchair.application.robot_pull import CONTENTS, RobotPaths
 from armchair.desktop.kit.page import Page
-from armchair.desktop.kit.widgets import ConnectionForm, JobProgress, TextPanel
+from armchair.desktop.kit.theme import style_tree
+from armchair.desktop.kit.widgets import HintEntry, TextPanel, observe
 
+AT_ONCE = 3  # robots; each uses several connections of its own
 CAPTIONS = dict(zip(CONTENTS, ('Programs', 'Apps', 'Logs', 'Flight reports')))
-COMPLETE = ('Programs, apps, both log files and all flight reports in one TAR data archive. Missing sources are '
-            'skipped and reported. This is not a controller image or the UR Support File.')
+COMPLETE = ('Programs, apps, both log files and all flight reports in one TAR data archive per robot. Files that the '
+            'project already holds are not downloaded again. This is not a controller image or the UR Support File.')
+COLUMNS = {'robot': ('Robot', 160), 'progress': ('Progress', 110), 'state': ('State', 620)}
 
 
 class BackupsPage(Page):
@@ -20,83 +24,83 @@ class BackupsPage(Page):
 
     def __init__(self, parent, services):
         super().__init__(parent, services)
-        self._project_folder = str(services.workspace.path('backups'))
-        self._outcome = ''
+        self._waiting = []       # Credentials whose backup has not started
+        self._running = {}       # address -> Job
+        self._results = {}       # address -> True when its backup is complete
+        self._suggested = ''     # the address that was filled in without being typed
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
         self.heading().grid(row=0, column=0, sticky='ew')
-        controls = ttk.Frame(self, padding=20)
+        controls = ttk.Frame(self, padding=(20, 16))
         controls.grid(row=1, column=0, sticky='ew')
         controls.columnconfigure(1, weight=1)
-        self.connection = ConnectionForm(controls, services)
-        self.connection.grid(row=0, column=0, columnspan=3, sticky='ew', pady=(0, 16))
-        self._inputs = []        # disabled while a backup runs, with the connection fields
+        self._inputs = []        # disabled while a backup runs
+        self._build_robots(controls)
         self._build_contents(controls)
-        self._build_destination(controls)
         self._build_actions(controls)
-        self._build_activity()
-        self.status.set('Choose a destination, then create a backup.')
+        self._build_results()
+        self.status.set('Enter the robots to back up.')
         self.summary('No backup made in this session')
+        observe(self, services.link.changed, self._suggest_robot)
+        self._suggest_robot()
         self._show_contents()
-        self._show_filename()
+        self._sync()
 
     # Building ------------------------------------------------------------------------
+    def _build_robots(self, controls):
+        self.addresses, self.username, self.password = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        ttk.Label(controls, text='Robot IPs').grid(row=0, column=0, sticky='w', padx=(0, 14))
+        entry = HintEntry(controls, textvariable=self.addresses, hint='one or more, separated by commas or spaces')
+        entry.grid(row=0, column=1, sticky='ew')
+        entry.bind('<Return>', lambda _event: self.create())
+        saved = ttk.Menubutton(controls, text='Add saved robot')
+        saved.grid(row=0, column=2, padx=(10, 0))
+        self.saved = tk.Menu(saved, postcommand=self._list_saved)
+        saved.configure(menu=self.saved)
+        ttk.Label(controls, text='SSH login').grid(row=1, column=0, sticky='w', padx=(0, 14), pady=(8, 0))
+        login = ttk.Frame(controls)
+        login.grid(row=1, column=1, columnspan=2, sticky='ew', pady=(8, 0))
+        user = HintEntry(login, textvariable=self.username, hint=DEFAULT_USERNAME, width=16)
+        user.pack(side='left')
+        password = HintEntry(login, textvariable=self.password, hint='password', show='•', width=22)
+        password.pack(side='left', padx=10)
+        password.bind('<Return>', lambda _event: self.create())
+        ttk.Label(login, style='Muted.TLabel', text='A robot that you used in this session keeps its own login.').pack(
+            side='left')
+        self._inputs += [entry, saved, user, password]
+
     def _build_contents(self, controls):
         self.complete = tk.BooleanVar(value=True)
         self.chosen = {name: tk.BooleanVar(value=True) for name in CONTENTS}
-        ttk.Label(controls, text='WHAT TO BACK UP', style='Section.TLabel').grid(row=2, column=0, columnspan=3,
-                                                                                 sticky='w')
         scope = ttk.Frame(controls)
-        scope.grid(row=3, column=0, columnspan=3, sticky='w', pady=(6, 4))
+        scope.grid(row=2, column=0, columnspan=3, sticky='w', pady=(16, 4))
         for text, value in (('Complete backup', True), ('Selected items only', False)):
             choice = ttk.Radiobutton(scope, text=text, variable=self.complete, value=value, command=self._show_contents)
             choice.pack(side='left', padx=(0, 24))
             self._inputs.append(choice)
         self.items = ttk.Frame(controls)
-        self.items.grid(row=4, column=0, columnspan=3, sticky='ew')
-        self._details = {}
-        for column, name in enumerate(CONTENTS):
-            self.items.columnconfigure(column, weight=1, uniform='items')
+        self.items.grid(row=3, column=0, columnspan=3, sticky='w')
+        for name in CONTENTS:
             choice = ttk.Checkbutton(self.items, text=CAPTIONS[name], variable=self.chosen[name],
                                      command=self._show_contents)
-            choice.grid(row=0, column=column, sticky='w')
+            choice.pack(side='left', padx=(0, 24))
             self._inputs.append(choice)
-            self._details[name] = ttk.Label(self.items, style='Muted.TLabel', wraplength=200, justify='left')
-            self._details[name].grid(row=1, column=column, sticky='nw', padx=(25, 12))
-        self.items.bind('<Configure>', lambda event: [label.configure(wraplength=max(120, event.width // 4 - 40))
-                                                      for label in self._details.values()])
-        self.contents = ttk.Label(controls, style='Muted.TLabel', wraplength=820)
-        self.contents.grid(row=5, column=0, columnspan=3, sticky='w', pady=(4, 0))
-
-    def _build_destination(self, controls):
-        self.project_name, self.directory = tk.StringVar(), tk.StringVar(value=self._project_folder)
-        ttk.Label(controls, text='SAVE AS', style='Section.TLabel').grid(row=6, column=0, columnspan=3, sticky='w',
-                                                                         pady=(16, 6))
-        ttk.Label(controls, text='Project name').grid(row=7, column=0, sticky='w', padx=(0, 14))
-        name = ttk.Entry(controls, textvariable=self.project_name)
-        name.grid(row=7, column=1, columnspan=2, sticky='ew')
-        ttk.Label(controls, text='Save in folder').grid(row=8, column=0, sticky='w', padx=(0, 14), pady=(8, 0))
-        folder = ttk.Entry(controls, textvariable=self.directory)
-        folder.grid(row=8, column=1, sticky='ew', pady=(8, 0))
-        browse = ttk.Button(controls, text='Choose folder…', command=self.choose_folder)
-        browse.grid(row=8, column=2, padx=(10, 0), pady=(8, 0))
-        self._inputs += [name, folder, browse]
-        self.filename = ttk.Label(controls, style='Muted.TLabel', wraplength=700)
-        self.filename.grid(row=9, column=1, columnspan=2, sticky='w', pady=(4, 0))
-        self.project_name.trace_add('write', self._show_filename)
+        self.contents = ttk.Label(controls, style='Muted.TLabel', wraplength=900)
+        self.contents.grid(row=4, column=0, columnspan=3, sticky='w', pady=(4, 0))
 
     def _build_actions(self, controls):
         actions = ttk.Frame(controls)
-        actions.grid(row=10, column=0, columnspan=3, sticky='ew', pady=(16, 0))
-        self.start_button = ttk.Button(actions, text='Create backup', style='Accent.TButton', command=self.create)
+        actions.grid(row=5, column=0, columnspan=3, sticky='ew', pady=(14, 0))
+        self.start_button = ttk.Button(actions, text='Back up', style='Accent.TButton', command=self.create)
         self.start_button.pack(side='left')
-        self._inputs.append(self.start_button)
-        self.cancel_button = ttk.Button(actions, text='Cancel', command=self.cancel, state='disabled')
+        self.cancel_button = ttk.Button(actions, text='Cancel', command=self.cancel)
         self.cancel_button.pack(side='left', padx=10)
+        ttk.Label(actions, textvariable=self.status, wraplength=620).pack(side='left', padx=(8, 0))
         self.paths_button = ttk.Button(actions, text='Robot paths…', command=self.toggle_paths)
         self.paths_button.pack(side='right')
+        self._inputs.append(self.start_button)
         self.paths = ttk.Frame(controls)
-        self.paths.grid(row=11, column=0, columnspan=3, sticky='ew', pady=(14, 0))
+        self.paths.grid(row=6, column=0, columnspan=3, sticky='ew', pady=(14, 0))
         self.paths.columnconfigure(1, weight=1)
         self.log_path, self.flight_folder = tk.StringVar(value=LOG_PATH), tk.StringVar(value=FLIGHT_FOLDER)
         for row, (caption, variable) in enumerate((('Remote log file', self.log_path),
@@ -105,122 +109,137 @@ class BackupsPage(Page):
             entry = ttk.Entry(self.paths, textvariable=variable)
             entry.grid(row=row, column=1, sticky='ew', pady=3)
             self._inputs.append(entry)
-            variable.trace_add('write', self._show_contents)
         self.paths.grid_remove()
 
-    def _build_activity(self):
-        history = ttk.Frame(self, padding=(20, 0, 20, 12))
-        history.grid(row=2, column=0, sticky='nsew')
-        ttk.Label(history, text='Activity', style='Section.TLabel').pack(anchor='w', pady=(0, 8))
-        self.activity = TextPanel(history, height=6)
-        self.activity.pack(fill='both', expand=True)
-        footer = ttk.Frame(self, padding=(20, 0, 20, 16))
-        footer.grid(row=3, column=0, sticky='ew')
-        ttk.Label(footer, textvariable=self.status, wraplength=950).pack(anchor='w')
-        self.progress = JobProgress(footer)
-        self.progress.pack(fill='x', pady=(10, 0))
+    def _build_results(self):
+        results = ttk.Frame(self, padding=(20, 0, 20, 16))
+        results.grid(row=2, column=0, sticky='nsew')
+        results.columnconfigure(0, weight=1)
+        results.rowconfigure((0, 1), weight=1)
+        self.tree = style_tree(ttk.Treeview(results, columns=tuple(COLUMNS), show='headings', height=5))
+        for key, (caption, width) in COLUMNS.items():
+            self.tree.heading(key, text=caption, anchor='w')
+            self.tree.column(key, width=width, minwidth=80, stretch=key == 'state')
+        self.tree.grid(row=0, column=0, sticky='nsew')
+        scroll = ttk.Scrollbar(results, command=self.tree.yview)
+        scroll.grid(row=0, column=1, sticky='ns')
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.notes = TextPanel(results, height=5)
+        self.notes.grid(row=1, column=0, columnspan=2, sticky='nsew', pady=(10, 0))
 
     # State ---------------------------------------------------------------------------
-    def project_changed(self):
-        """Follow the new project unless a different destination was chosen by hand."""
-        previous, self._project_folder = self._project_folder, str(self.services.workspace.path('backups'))
-        if self.directory.get().strip() in ('', previous):
-            self.directory.set(self._project_folder)
+    def _suggest_robot(self):
+        """The chosen robot is the likely one, but typed addresses are never replaced."""
+        settings = self.services.link.settings
+        if settings and self.addresses.get().strip() in ('', self._suggested):
+            self._suggested = settings.ip
+            self.addresses.set(settings.ip)
+
+    def _list_saved(self):
+        self.saved.delete(0, 'end')
+        for address in self.services.preferences.addresses:
+            self.saved.add_command(label=address, command=lambda address=address: self.add_address(address))
+        if not self.services.preferences.addresses:
+            self.saved.add_command(label='No saved robots yet', state='disabled')
+
+    def add_address(self, address):
+        typed = self.addresses.get().strip().rstrip(',')
+        if address not in typed.replace(',', ' ').split():
+            self.addresses.set(f'{typed}, {address}' if typed else address)
 
     def selected_contents(self):
         return tuple(name for name in CONTENTS if self.complete.get() or self.chosen[name].get())
 
-    def _show_contents(self, *_):
-        details = {'programs': '/programs · programs, scripts and installations',
-                   'apps': '/apps and /data/apps · URCaps and their data',
-                   'logs': f'{self.log_path.get().strip()} and its .bak · one combined log history',
-                   'flights': f'{self.flight_folder.get().strip()} · flight recordings'}
-        for name, label in self._details.items():
-            label.configure(text=details[name])
+    def _show_contents(self):
         names = self.selected_contents()
-        if self.complete.get():
-            self.items.grid_remove()
-            text = COMPLETE
-        else:
-            self.items.grid()
-            chosen = ', '.join(CAPTIONS[name] for name in names)
-            text = (f'Includes: {chosen}. Missing sources are skipped and reported.' if names
-                    else 'Tick at least one item to back up.')
+        (self.items.grid_remove if self.complete.get() else self.items.grid)()
+        text = COMPLETE if self.complete.get() else (
+            'Added to the robot’s backup file. Files that the project already holds are not downloaded again.' if names
+            else 'Tick at least one item to back up.')
         self.contents.configure(text=text, style='Muted.TLabel' if names else 'Warning.TLabel')
-
-    def _show_filename(self, *_):
-        try:
-            text = f'File: {backup_filename(self.project_name.get())} · UTC date'
-        except ValueError:
-            text = 'Saved as ProjectName-YYYY-MM-DD.tar'
-        self.filename.configure(text=text)
 
     def toggle_paths(self):
         shown = bool(self.paths.winfo_manager())
         (self.paths.grid_remove if shown else self.paths.grid)()
         self.paths_button.configure(text='Robot paths…' if shown else 'Hide robot paths')
 
-    def choose_folder(self):
-        folder = self.directory.get()
-        start = folder if Path(folder).is_dir() else self.services.workspace.dialog_start('backups')
-        path = filedialog.askdirectory(parent=self, title='Save robot backups in folder', mustexist=True,
-                                       initialdir=start)
-        if path:
-            self.directory.set(path)
-
-    def busy_changed(self, busy):
+    def _sync(self):
         for widget in self._inputs:
-            widget.configure(state='disabled' if busy else 'normal')
-        self.connection.set_enabled(not busy)
-        self.cancel_button.configure(state='normal' if busy else 'disabled')
-        (self.progress.begin if busy else self.progress.end)()
+            widget.configure(state='disabled' if self._running else 'normal')
+        self.cancel_button.configure(state='normal' if self._running else 'disabled')
 
     # Backup --------------------------------------------------------------------------
     def create(self):
-        if self.job is None:
+        if not self._running:
             self.attempt(self._start)
 
     def _start(self):
-        """Everything is checked and the destination is settled here, so the job needs no questions."""
-        filename = backup_filename(self.project_name.get())
-        sources = backup_sources(self.selected_contents(), log_path=self.log_path.get(),
-                                 flight_folder=self.flight_folder.get())
-        if not self.directory.get().strip():
-            self.choose_folder()
-        if not self.directory.get().strip():
-            raise ValueError('Choose a destination before creating a backup.')
-        credentials = self.connection.credentials()
-        folder = self.services.workspace.prepare(Path(self.directory.get().strip()).expanduser())
-        destination = unique_destination(folder, filename)
+        """Everything that could have been mistyped is refused here, before any connection."""
+        contents, paths = self.selected_contents(), RobotPaths(self.log_path.get(), self.flight_folder.get())
+        paths.roots(contents)
+        robots = [self._login(address) for address in parse_addresses(self.addresses.get())]
+        self.services.workspace.prepare(self.services.archives.folder)
+        self._contents, self._paths = contents, paths
+        self._waiting, self._results = robots, {}
+        self.tree.delete(*self.tree.get_children())
+        self.notes.set('')
+        for index, robot in enumerate(robots):
+            self.tree.insert('', 'end', iid=robot.ip, values=(robot.ip, '', 'Waiting'),
+                             tags=('even' if index % 2 else 'odd',))
+        self._start_waiting()
 
-        def work(job):
-            try:
-                self._outcome = back_up(self.services.robot_files, credentials, job, sources=sources,
-                                        destination=destination,
-                                        atomic_file=self.services.adapters.atomic_file)
-            except Cancelled as reason:
-                # A cancelled job delivers nothing, but the robot copy it left must be named.
-                self._outcome = str(reason)
-                raise
-            return self._outcome
-        self._outcome = 'Backup not saved · Backup cancelled.'
-        self._record(f'Starting {destination.name} from {credentials.ip}. The temporary robot archive is removed only '
-                     'after a successful local save.')
-        self.start('Backup', work, credentials=credentials, status=self._report, progress=self.progress.show,
-                   done=self._finished, failed=self._record, cancelled=lambda: self._finished(self._outcome))
+    def _login(self, address):
+        known = self.services.link.known.get(address)
+        if known is not None and known.password:
+            return Credentials(address, known.username, known.password)
+        if not self.password.get():
+            raise Refused(f'Enter the SSH password for {address}.')
+        return Credentials(address, self.username.get().strip() or DEFAULT_USERNAME, self.password.get())
 
-    def _finished(self, outcome):
-        self._record(outcome)
-        if outcome.startswith('Saved'):
-            self.summary(outcome)
+    def _start_waiting(self):
+        while self._waiting and len(self._running) < AT_ONCE:
+            self._back_up(self._waiting.pop(0))
+        done, count = len(self._results), len(self.tree.get_children())
+        if self._running:
+            self.status.set(f'Backing up · {done} of {count} finished')
+        self._sync()
 
-    def _report(self, text):
-        """Download progress repeats several times a second, so the activity list gets it once."""
-        if text.startswith('Downloading') and self.status.get().startswith('Downloading'):
-            self.status.set(text)
-        else:
-            self._record(text)
+    def _back_up(self, robot):
+        services, address = self.services, robot.ip
+        contents, paths = self._contents, self._paths
+        self._running[address] = services.jobs.start(
+            f'Backup {address}', lambda job: back_up(services.robot_files, services.archives, robot, job,
+                                                     contents=contents, paths=paths),
+            secrets=(robot.password,), ask=services.ask, status=lambda text: self._show(address, text),
+            events=lambda _kind, progress: self._show(address, progress.text, f'{progress.fraction:.0%}'),
+            done=lambda outcome: self._finished(address, outcome.complete, outcome.text, outcome.notes),
+            failed=lambda message: self._finished(address, False, f'Not backed up · {message}'),
+            cancelled=lambda: self._finished(address, False, 'Cancelled · Files that arrived are kept'))
 
-    def _record(self, text):
-        self.status.set(text)
-        self.activity.append(text)
+    def _show(self, address, state, progress=''):
+        self.tree.item(address, values=(address, progress, state))
+
+    def _finished(self, address, complete, text, notes=()):
+        del self._running[address]
+        self._results[address] = complete
+        self._show(address, text, 'Done' if complete else '')
+        for note in notes:
+            self.notes.append(f'{address} · {note}')
+        if text.startswith(('Complete', 'Incomplete')):
+            self.services.link.remember(address)
+        self.services.archives.changed.emit()
+        self._start_waiting()
+        if not self._running:
+            count = sum(self._results.values())
+            self.status.set(f'{count} of {len(self._results)} robots backed up completely · Saved in '
+                            f'{self.services.archives.folder}')
+            self.summary(f'{count} of {len(self._results)} robots backed up')
+
+    def cancel(self):
+        for robot in self._waiting:
+            self._results[robot.ip] = False
+            self._show(robot.ip, 'Cancelled · Not started')
+        self._waiting = []
+        self.status.set('Cancelling · Files that arrived are kept.')
+        for job in self._running.values():
+            job.cancel()

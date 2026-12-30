@@ -12,7 +12,6 @@ from tests.rebuild.fakes import needs_window, open_shell, run_window
 from tests.spec import proves
 
 DESKTOP = Path(dialogs.__file__).resolve().parents[1]
-HARMLESS = {'Save robot logs?'}  # questions whose "Yes" replaces and discards nothing
 ACTIONS = (ttk.Button, ttk.Entry, ttk.Combobox, ttk.Checkbutton, ttk.Radiobutton)
 
 
@@ -33,8 +32,7 @@ class DialogDefaultTests(unittest.TestCase):
     def test_questions_that_replace_or_discard_default_to_no(self):
         for path in DESKTOP.rglob('*.py'):
             for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
-                if (isinstance(node, ast.Call) and getattr(node.func, 'attr', '') == 'askyesno'
-                        and getattr(node.args[0], 'value', '') not in HARMLESS):
+                if isinstance(node, ast.Call) and getattr(node.func, 'attr', '') == 'askyesno':
                     default = next((keyword.value.value for keyword in node.keywords if keyword.arg == 'default'), None)
                     self.assertEqual(default, 'no', f'{path.name}:{node.lineno}')
 

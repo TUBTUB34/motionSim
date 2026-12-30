@@ -8,7 +8,19 @@ Windows build is `dist/ArmChair-v<version>.exe`.
 Rebuilt from the ground up from a written specification (`docs/spec`) on a new architecture (`docs/architecture.md`).
 Settings, projects, recordings, downloads and checklists from version 2 open unchanged.
 
-- Flight reports can be retrieved without a live connection: enter the robot's login on the page.
+- Connect or change robot from any page with the robot panel at the top right. The chosen robot serves every page, with or
+  without a live connection, and robots used in this session keep their login.
+- Back up several robots at once: enter their IPs, and each address with a robot gets its own backup.
+- Files are pulled one by one and packed on this computer. A dropped connection keeps everything that arrived, and
+  nothing is written to the robot any more.
+- Large files download over four connections at once, which helps on links that lose packets, and folders are listed side by
+  side. A remote-access VPN that carries everything in one tunnel, such as Talk2M over TCP, keeps its own speed limit.
+- One TAR per robot and day (`Project-IP-YYYY-MM-DD.tar`) holds programs, apps, logs and flight reports. Logs and Flight
+  reports read it and add to it, so nothing is downloaded twice.
+- Flight reports lists the recordings of the active project only, by day and robot, with time and program instead of
+  file names.
+- Removed: the folder choice in Flight reports (use **Open…**), and the project name and destination on the Backups page
+  (backups go into the active project).
 - PDF exports, program searches and log exports can be cancelled. Every running task is named in the footer.
 - Playback, view options and mounting are shared by every 3D view. Playback continues while you use another page.
 - Robot Status hot spots name the script lines where the robot stopped.
@@ -19,7 +31,6 @@ Fixed:
 
 - A recording saved after connecting to another robot was labelled with that robot's model, address and installation.
 - Declining an unknown SSH key could ask again up to three times.
-- "Archive incomplete" could hide the robot's real error message.
 - A changed robot identity made every remaining download of a batch fail one by one.
 - Local folder paths could appear in the client's Robot Status PDF.
 - Recordings without telemetry are now listed in Robot Status instead of being left out silently.
@@ -28,7 +39,8 @@ Fixed:
 - Robot Status counted a code that stopped two joints at once for only one of them, so the other could be rated Good.
 - Robot Status counted events twice when copies of one robot's log lay in different subfolders.
 - Recordings from controllers set to a zone such as EST or PST never matched the log.
-- A log that grew while the robot archived it failed the whole backup. The backup is now saved and names the file.
+- Recordings from PolyScope 5.26 showed no robot, because the controller names its arm file differently.
+- A log that grew while the robot archived it failed the whole backup.
 - A full disk or a robot restart now ends a live recording with the reason.
 - Dollar signs in program names or messages could break a PDF report.
 

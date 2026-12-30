@@ -1,8 +1,8 @@
 """What a page may use. Built once in bootstrap.py; pages receive this and nothing else."""
 from dataclasses import dataclass, field
 
+from armchair.application.archives import Archives
 from armchair.application.capture import LiveCapture
-from armchair.application.flights import FlightLibrary
 from armchair.application.jobs import Jobs
 from armchair.application.mountings import Mountings
 from armchair.application.playback import Playback
@@ -21,13 +21,14 @@ class Services:
     link: RobotLink
     capture: LiveCapture
     playback: Playback
-    flights: FlightLibrary
+    archives: Archives           # what the project holds of each robot
     mountings: Mountings
     view: ViewOptions
     robot_files: object          # ports.RobotFiles
     adapters: object             # the file and PDF functions a feature needs, see bootstrap.Adapters
     ask: object = None           # answers job questions, such as trusting a host key; set by the desktop
     navigate: object = None      # navigate(page, **request) shows a page; set by the shell
+    choose_robot: object = None  # choose_robot(message) opens the robot panel; set by the shell
     show_help: object = None     # show_help(topic); set by the shell
     summaries: dict = field(default_factory=dict)  # page name -> what is loaded, shown on Home
     ticked: Signal = field(default_factory=Signal)  # after every UI timer turn, for widgets that are not pages

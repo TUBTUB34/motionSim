@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 from armchair.application.robot_link import make_settings
 from tests.rebuild.evidence import flight_zip, log_line
-from tests.rebuild.fakes import PASSWORD, FakeClient, FakeRemote, FakeRobotFiles, needs_window, open_shell, run_window
+from tests.rebuild.fakes import (PASSWORD, FakeClient, FakeRemote, FakeRobotFiles, choose_robot, needs_window,
+                                 open_shell, run_window)
 from tests.spec import proves
 
 DIALOG = 'armchair.desktop.pages.status.filedialog.'
@@ -46,12 +47,9 @@ class StatusPageTests(unittest.TestCase):
         self.shell.root.update()
 
     def collect(self):
-        """Offline: the login and the destination are asked for."""
         self.choose('Robot')
-        self.page.connection.ip.set('192.0.2.1')
-        self.page.connection.password.set(PASSWORD)
-        with patch(DIALOG + 'askdirectory', return_value=str(self.folder)):
-            self.page.source_button.invoke()
+        choose_robot(self.services, '192.0.2.1')
+        self.page.source_button.invoke()
 
     def text(self, key=None):
         if key:
@@ -116,7 +114,7 @@ class StatusPageTests(unittest.TestCase):
         self.assertIn('robot-diagnostics-', self.page.folder.get())
         self.assertIn('Coverage warnings', self.page.status.get())
         self.assertIn('log_history.bak', self.text('sources'), 'the rotated log was not there')
-        self.assertTrue(self.page.connection.winfo_ismapped())
+        self.assertTrue(self.page.robot.winfo_ismapped())
 
     @proves('STA-03')
     def test_a_cancelled_or_failed_collection_is_not_analysed(self):
@@ -125,11 +123,8 @@ class StatusPageTests(unittest.TestCase):
         self.collect()
         self.finish()
         self.assertIsNone(page.report)
-        self.assertIn('Collection cancelled. Completed source files were preserved.', page.status.get())
-        dataset, = self.folder.glob('robot-diagnostics-*')
-        self.assertIn(str(dataset), self.text())
-        self.assertIn('Local folder', self.text())
-        self.assertTrue((dataset / 'logs/log_history.txt').is_file())
+        self.assertIn('Files that arrived are kept in the robot’s backup file.', page.status.get())
+        self.assertEqual(len(self.services.archives.all()[0].logs()), 1)
         self.assertEqual(self.enabled(page.source_button, page.export_button), [True, False])
         self.services.robot_files.refuse = OSError('No route to host')
         self.collect()
@@ -151,24 +146,19 @@ class StatusPageTests(unittest.TestCase):
         self.services.link.disconnect()
         self.connect('192.0.2.2')
         self.assertEqual(page.source.get(), 'Robot')
-        self.assertIn('Using simulator connection: 192.0.2.2', page.connection._shared.cget('text'))
-        with patch(DIALOG + 'askdirectory') as ask:
-            page.source_button.invoke()
-            self.reviewed()
-            ask.assert_not_called()
+        self.assertIn('192.0.2.2', page.robot.text.cget('text'))
+        page.source_button.invoke()
+        self.reviewed()
         self.assertEqual(Path(page.folder.get()).parent, self.services.workspace.robot_path('status', '192.0.2.2'))
 
     @proves('STA-04')
     def test_a_wrong_offset_is_refused_and_a_closed_picker_keeps_the_review(self):
         self.analyze()
         page, report = self.page, self.page.report
-        for source in ('Local folder', 'Robot'):
-            self.choose(source)
-            page.connection.ip.set('192.0.2.1')
-            page.connection.password.set(PASSWORD)
-            with patch(DIALOG + 'askdirectory', return_value=''):
-                page.source_button.invoke()
-            self.assertEqual((page.job, page.report), (None, report))
+        with patch(DIALOG + 'askdirectory', return_value=''):
+            page.source_button.invoke()
+        self.assertEqual((page.job, page.report), (None, report))
+        self.choose('Robot')
         page.log_offset.set('two hours')
         page.source_button.invoke()
         self.assertIn('Log UTC offset', page.status.get())

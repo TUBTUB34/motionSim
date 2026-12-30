@@ -1,12 +1,14 @@
 """The verified SSH connection behind every robot download (port: application.ports.RobotFiles).
 
 Paramiko opens, authenticates and verifies. Bulk reads then use AsyncSSH, pinned to the key
-paramiko verified, and fall back to paramiko when it cannot connect.
+paramiko verified, and fall back to paramiko when it cannot connect. Large files are read over
+several connections at once, because one connection crawls on a link that loses packets.
 """
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 import errno
 from pathlib import Path
-import shlex
+import socket
+import threading
 
 import paramiko
 
@@ -16,8 +18,10 @@ from armchair.adapters.ssh.trust import AskPolicy, NotTrusted, fingerprint, know
 from armchair.application.ports import HostKeyQuestion
 
 PARALLEL_FILES = 8
+CONNECTIONS = 4             # that share the large files
+LARGE = 1024 * 1024
 UNREACHABLE = (errno.ENETUNREACH, errno.EHOSTUNREACH)  # other network errors are ConnectionError or TimeoutError
-CHANGED = ': file changed as we read it'
+PROBE_TIMEOUT = 4
 IDENTITY_CHANGED = 'Robot identity changed. Reconnect from the application before retrying.'
 
 
@@ -34,6 +38,14 @@ class SshRobotFiles:
         except BaseException:
             client.close()
             raise
+
+    @staticmethod
+    def reachable(ip):
+        try:
+            socket.create_connection((ip, paramiko.config.SSH_PORT), PROBE_TIMEOUT).close()
+        except OSError:
+            return False
+        return True
 
     @staticmethod
     def transient(error):
@@ -102,6 +114,9 @@ class SshRemote:
         self._job = job
         self._use_fast = use_fast
         self._sessions = {}  # compress? -> FastSFTP
+        self._more = None  # further FastSFTPs for large files, once one was asked for
+        self._opening, self._opening_more = threading.Lock(), threading.Lock()
+        self._channel = threading.Lock()  # paramiko's SFTP drops the answers of a second thread
         self.engine = 'paramiko'
         transport = client.get_transport()
         self._host_key = transport.get_remote_server_key()
@@ -125,23 +140,33 @@ class SshRemote:
         job.on_cancel(self.close)
 
     def close(self):
-        sessions, self._sessions = list(self._sessions.values()), {}
+        sessions = [*self._sessions.values(), *(self._more or ())]
+        self._sessions, self._more = {}, None
         for session in sessions:
             session.close()
         self._client.close()
 
     # Metadata ------------------------------------------------------------------------
     def stat(self, path):
-        self._job.check()
-        return self._sftp.stat(path)
+        return self._ask('stat', path)
 
     def lstat(self, path):
+        return self._ask('lstat', path)
+
+    def readlink(self, path):
+        return self._ask('readlink', path) or ''
+
+    def _ask(self, question, path):
         self._job.check()
         session = self._sessions.get(False)
-        return session.lstat(path) if session is not None else self._sftp.lstat(path)
+        if session is not None:
+            return getattr(session, question)(path)
+        with self._channel:
+            return getattr(self._sftp, question)(path)
 
     def listdir(self, path):
-        entries = self._sftp.listdir_iter(path, read_aheads=8)
+        session = self._sessions.get(False)
+        entries = session.listdir(path) if session is not None else self._sftp.listdir_iter(path, read_aheads=8)
         for entry in entries:
             self._job.check()
             yield entry
@@ -160,7 +185,17 @@ class SshRemote:
 
     def download(self, path, stream, size, *, compress=False, progress=None, grow_to=None):
         session = self._fast_session(compress)
-        source = session.open(path, size) if session is not None else self._sftp.open(path, 'rb')
+        if session is None:
+            with self._channel:  # also when the fast engine gave up in the middle of a batch
+                return self._copy(self._sftp.open(path, 'rb'), stream, size, progress, grow_to)
+        sessions = [session]
+        if size >= LARGE and not compress:
+            sessions = self._all_sessions(session)
+            if grow_to is not None:  # a file that may be replaced meanwhile must be opened only once
+                sessions = [min(sessions, key=lambda item: item.waiting)]
+        return self._copy(fast.RemoteFile(sessions, path, size), stream, size, progress, grow_to)
+
+    def _copy(self, source, stream, size, progress, grow_to):
         with source as remote:
             try:
                 return copy_remote(remote, stream, size, check_cancel=self._job.check, progress=progress,
@@ -188,50 +223,32 @@ class SshRemote:
                 self.close()
                 raise failure
 
-    # Temporary archive: the only thing the application ever writes on a robot (NFR-01).
-    def make_archive(self, sources, folder):
-        path = f'{folder}/backup.tar'
-        self._sftp.mkdir(folder, mode=0o700)
-        channel = self._client.get_transport().open_session(timeout=SSH_TIMEOUT)
-        output = bytearray()
-        try:
-            channel.set_combine_stderr(True)
-            channel.exec_command(f'tar -P -cf {shlex.quote(path)} ' + ' '.join(map(shlex.quote, sources)))
-            while True:
-                self._job.check()
-                if channel.recv_ready():
-                    output.extend(channel.recv(65536))
-                    del output[:-4096]
-                elif channel.exit_status_ready():
-                    break
-                else:
-                    self._job.wait(.1)  # tar is silent for minutes on large sources
-            # Output precedes the exit status, but may have arrived since the last look.
-            while channel.recv_ready():
-                output.extend(channel.recv(65536))
-            status = channel.recv_exit_status()
-        finally:
-            channel.close()
-        detail = output[-4096:].decode('utf-8', errors='replace').strip()
-        lines = detail.splitlines() if status else []
-        # GNU tar ends with 1 when a file grew meanwhile, as the robot's log does. The archive is whole.
-        if status not in (0, 1) or status == 1 and not (lines and all(line.endswith(CHANGED) for line in lines)):
-            raise OSError(f'Robot tar exited with status {status}: {detail or "archive incomplete"}')
-        return [line.removesuffix(CHANGED).removeprefix('tar: ') for line in lines]
-
-    def remove_archive(self, path):
-        self._sftp.remove(path)
-        self._sftp.rmdir(path.rpartition('/')[0])
-
     def _fast_session(self, compress):
         self._job.check()
         if not self._use_fast or not isinstance(self._host_key, paramiko.PKey):
             return None
+        with self._opening:  # files of one batch arrive on several threads
+            return self._opened_session(compress)
+
+    def _new_session(self, compress=False):
+        return fast.FastSFTP.connect(self._credentials.ip, self._credentials.username, self._credentials.password,
+                                     self._host_key, port=self._port, compress=compress,
+                                     stop=lambda: self._job.stopping)
+
+    def _all_sessions(self, first):
+        """``first`` and the further connections. A robot that refuses some of them is read over the others."""
+        with self._opening_more:
+            if self._more is None:
+                with ThreadPoolExecutor(CONNECTIONS - 1, thread_name_prefix='robot-connection') as pool:
+                    opening = [pool.submit(self._new_session) for _ in range(CONNECTIONS - 1)]
+                self._more = [future.result() for future in opening if future.exception() is None]
+                self._job.check()
+            return [first, *self._more]
+
+    def _opened_session(self, compress):
         if compress not in self._sessions:
             try:
-                session = fast.FastSFTP.connect(self._credentials.ip, self._credentials.username,
-                                                self._credentials.password, self._host_key, port=self._port,
-                                                compress=compress, stop=lambda: self._job.stopping)
+                session = self._new_session(compress)
             except Exception as error:
                 self._job.check()
                 # Speed only: keep the verified connection and stop trying.

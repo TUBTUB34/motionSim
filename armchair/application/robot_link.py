@@ -14,8 +14,8 @@ from armchair.domain.robots import MODELS, identify_models
 
 DEFAULT_USERNAME = 'root'
 PASSWORD_NOTICE = 'Payload info will not be loaded without an SSH password. Blank username uses root.'
-NO_PASSWORD = ('The simulator connection has no SSH password. Add it in Simulator → Connection, '
-               'then reconnect to download files.')
+NO_ROBOT = 'Choose a robot first.'
+NO_PASSWORD = 'Enter the SSH password of this robot to download files.'
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,8 @@ class RobotLink:
         self._clock = clock
         self.changed = Signal()    # connection, model or installation changed
         self.sampled = Signal()    # a newer sample is available, at most once per tick
-        self.settings = None
+        self.settings = None       # the chosen robot, also without a live connection
+        self.known = {}            # address -> ConnectionSettings used in this session, in memory only
         self.installation = None
         self.installation_note = ''
         self.model_was = ''        # the user's selection, when live geometry replaced it
@@ -100,10 +101,8 @@ class RobotLink:
 
     @property
     def state(self):
-        if self.settings is None:
-            return 'offline'
         if not self.active:
-            return 'disconnected'
+            return 'disconnected' if self.sample or self.error else 'offline'
         if self.sample is None:
             return 'connecting'
         if self._stream.drop_reason:
@@ -136,26 +135,35 @@ class RobotLink:
                 text += f' · {self._stream.rate:.0f} Hz requested, this link dropped {RATES[0]:.0f} Hz'
         return text
 
-    def credentials(self, ip='', username='', password=''):
-        """The connected robot's identity, or the typed one when offline. A page cannot override a live robot."""
-        if self.active:
-            if not self.settings.password:
-                raise Refused(NO_PASSWORD)
-            return Credentials(self.settings.ip, self.settings.username, self.settings.password)
-        credentials = Credentials(ip.strip(), username.strip() or DEFAULT_USERNAME, password)
-        self.remember(credentials.ip)
-        return credentials
+    def credentials(self):
+        """The SSH identity of the chosen robot, connected or not."""
+        if self.settings is None:
+            raise Refused(NO_ROBOT)
+        if not self.settings.password:
+            raise Refused(NO_PASSWORD)
+        return Credentials(self.settings.ip, self.settings.username, self.settings.password)
 
     # Actions ---------------------------------------------------------------------------
-    def connect(self, settings):
-        if self.active:
-            return
+    def choose(self, settings):
+        """Make this the robot that every page downloads from, without live data."""
+        self.disconnect()
         if self.settings is not None and self.settings.ip != settings.ip:
             self._mountings.set(LIVE, None)  # a correction for the previous robot says nothing about this one
         self.remember(settings.ip)
-        self.settings = settings
+        self.settings = self.known[settings.ip] = settings
         self.installation = self.sample = None
-        self.error = self.model_was = ''
+        self.error = self.model_was = self.installation_note = ''
+        self.changed.emit()
+
+    def connect(self, settings):
+        """Show live data of this robot. For the robot that is already live, only its login and installation change."""
+        if self.active and self.settings.ip == settings.ip:
+            self.settings = self.known[settings.ip] = replace(settings, model=self.settings.model)
+            if self.sample is not None:
+                self._fetch_installation()
+            self.changed.emit()
+            return
+        self.choose(settings)
         self.installation_note = 'Installation will load after RTDE connects.' if settings.password else PASSWORD_NOTICE
         self.fps, self._mark, self._model_checked = None, (self._clock(), 0), False
         self._capture.reset()
@@ -198,18 +206,25 @@ class RobotLink:
     def _stream_event(self, kind, _value):
         if kind == 'reopened':
             self.fps, self._mark = None, (self._clock(), self._capture.received)
-        elif kind == 'streaming' and self.settings.password:
-            self.installation_note = 'Downloading installation…'
-            settings = self.settings
-            job = self._jobs.start('Installation download', lambda job: fetch_installation(self._robot_files, settings, job),
-                                   background=True, secrets=(settings.password,), ask=lambda question: self.ask(question),
-                                   done=lambda data: self._installed(settings, data),
-                                   failed=lambda message: self._installed(settings, None, message))
-            self._job.on_cancel(job.cancel)
+        elif kind == 'streaming':
+            self._fetch_installation()
         self.changed.emit()
 
+    def _fetch_installation(self):
+        settings = self.settings
+        if not settings.password:
+            self.installation_note = PASSWORD_NOTICE
+            return
+        self.installation_note = 'Downloading installation…'
+        job = self._jobs.start('Installation download', lambda job: fetch_installation(self._robot_files, settings, job),
+                               background=True, secrets=(settings.password,), ask=lambda question: self.ask(question),
+                               done=lambda data: self._installed(settings, data),
+                               failed=lambda message: self._installed(settings, None, message))
+        self._job.on_cancel(job.cancel)
+
     def _installed(self, settings, data, error=''):
-        if self.settings.ip != settings.ip:
+        # The model may have been corrected meanwhile, but another robot or login makes this answer stale.
+        if replace(self.settings, model=settings.model) != settings:
             return
         self.installation = data
         self.installation_note = (f'Installation not loaded: {error}\n\nShowing robot base coordinates; '
@@ -225,5 +240,5 @@ class RobotLink:
         self._model_checked = True
         if self.settings.model not in matches:
             self.model_was = self.settings.model
-            self.settings = replace(self.settings, model=matches[0])
+            self.settings = self.known[self.settings.ip] = replace(self.settings, model=matches[0])
             self.changed.emit()

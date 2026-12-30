@@ -3,9 +3,11 @@ Feature: Analyse flight recordings
   Recordings from the controller, or from Live monitor, are charted, replayed and reported.
 
   @FLT-01
-  Scenario: Browse a folder
-    When I choose a folder
-    Then recording ZIPs and real-time CSVs are listed, including verified downloads in robot subfolders
+  Scenario: Browse the project's recordings
+    When I open Flight reports
+    Then I see the recordings of the active project only, newest first and grouped by day and robot
+    And each shows its time and program instead of a file name
+    And a recording that is in several backups, or also in the Flight reports folder, is listed once
     And configuration archives, statistics files, unfinished downloads and unregistered files are not offered
 
   @FLT-02
@@ -68,6 +70,7 @@ Feature: Analyse flight recordings
   @FLT-09
   Scenario: Model and mounting of a recording
     Then the arm model comes from the recorded dimensions, and an unknown model is not guessed
+    And the dimensions are found under the names that older and newer controllers give their file
     And the mounting comes from the recording's installation or its program's set_gravity
     And when they disagree, set_gravity is used with a warning
     And a recording never takes the connected robot's mounting
@@ -90,34 +93,34 @@ Feature: Analyse flight recordings
   @retrieval @FLT-12
   Scenario: List recordings on the robot
     When I refresh
-    Then names, dates, sizes and download state are listed from one metadata request
+    Then dates, sizes and names are listed from one metadata request
+    And only recordings that the project does not hold yet are shown, unless I ask for all
     And an empty folder is told apart from a missing or unreadable one
-    And a failed refresh or a reconnect clears the old listing
+    And a failed refresh or another robot clears the old listing
 
   @retrieval @FLT-13
   Scenario: Download recordings
     When I download the selected or all new recordings
-    Then each file is checked before and after transfer, validated, and only then added to the library
-    And unchanged verified copies are skipped, using size, time and SHA-256 of the local file
-    And a corrupted local copy is downloaded again
+    Then each file is checked before and after transfer, validated, and only then added to the robot's backup file
+    And without a backup file, one is started under the name that a backup would have
     And one failed file does not stop the others
     And playback in progress is not interrupted
 
   @retrieval @FLT-14
   Scenario: Robots are kept apart
-    Then downloads are grouped by verified SSH identity and controller serial
+    Then recordings are kept per verified SSH identity and controller serial
     And the same file name on two robots never collides
     And a batch stops if the identity changes during a reconnect
 
   @retrieval @FLT-15
   Scenario: Interrupted downloads
     When the connection drops briefly
-    Then it is retried at most twice with increasing delay
-    When I cancel, or the disk is full, or the remote file changes
-    Then partial files are removed, existing recordings stay, and I can retry what failed
+    Then it is retried with increasing delay, for as long as files keep arriving
+    When it stays away, I cancel, or a remote file changes
+    Then recordings that arrived whole are kept, and the others stay in the list as new
 
   @retrieval @FLT-16
-  Scenario: Change the folder
-    When I choose another folder
-    Then analysis and retrieval both use it, and download states are recalculated
-    And the change is refused while a download is running
+  Scenario: Follow the project
+    When I switch projects
+    Then analysis and retrieval both show the new project
+    And a recording from anywhere else can still be opened as a file

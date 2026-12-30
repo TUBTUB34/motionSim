@@ -3,9 +3,10 @@
 Paramiko still opens, authenticates and verifies every robot connection. This
 module opens a second connection only after that, pinned to the exact host key
 paramiko verified, with password authentication only (no key files, no agent).
-The adapter below keeps 256 block reads (8 MiB) in flight ahead of the
-reader, so the link never idles between windows the way 32 x 32 KiB
-paramiko readv windows do on high-latency links.
+The adapter below keeps block reads in flight ahead of the reader, so the
+link never idles between windows the way 32 x 32 KiB paramiko readv windows
+do on high-latency links. One file can be read over several connections:
+a lost packet halves the speed of one connection, not of the others.
 
 ``RemoteFile`` looks like the paramiko file ``copy_remote`` expects, so the
 exact-size, growth-ceiling, remote-changed and cancellation checks are
@@ -29,8 +30,10 @@ asyncssh = None
 # 32 KiB is the request size every SFTP server accepts (older robot OpenSSH
 # builds cap larger ones); depth, not request size, is what fills a slow link.
 BLOCK_SIZE = 32 * 1024
-IN_FLIGHT = 256  # 8 MiB requested ahead of the reader
-WINDOW = 16 * 1024 * 1024  # SSH flow-control window; 2 MiB caps a 100 ms link near 20 MiB/s
+# 2 MiB requested per connection, shared by all files that it reads: about 20 MiB/s at 100 ms. More would make the last
+# file in the queue of a slow link look stalled.
+IN_FLIGHT = 64
+WINDOW = 16 * 1024 * 1024  # SSH flow-control window
 COMPRESSION = ['zlib@openssh.com', 'zlib', 'none']
 
 
@@ -65,13 +68,14 @@ def _stop_loop(loop):
 
 
 class FastSFTP:
-    """One AsyncSSH SFTP session on a private event loop thread; methods are for one worker thread."""
+    """One AsyncSSH SFTP session on a private event loop thread. Any worker thread may use it."""
 
     def __init__(self, loop, thread, connection, sftp):
         self._loop, self._thread = loop, thread
         self._connection, self._sftp = connection, sftp
         self._closed = False
         self._lock = threading.Lock()
+        self.waiting = 0  # block reads without an answer yet
 
     @classmethod
     def connect(cls, host, username, password, host_key, *, port=22, compress=False, timeout=SSH_TIMEOUT,
@@ -131,6 +135,17 @@ class FastSFTP:
                 return asyncio.run_coroutine_threadsafe(run(), self._loop)
         raise ConnectionError('Fast transfer connection closed.')
 
+    def read(self, handle, length, offset):
+        future = self.submit(handle.read, length, offset)
+        with self._lock:
+            self.waiting += 1
+        future.add_done_callback(self._answered)
+        return future
+
+    def _answered(self, _future):
+        with self._lock:
+            self.waiting -= 1
+
     def wait(self, future, timeout=DOWNLOAD_IDLE_TIMEOUT):
         try:
             return future.result(timeout)
@@ -143,20 +158,28 @@ class FastSFTP:
             raise ConnectionError(f'Robot connection lost: {error.reason or type(error).__name__}') from None
         except asyncssh.SFTPNoSuchFile as error:
             raise FileNotFoundError(errno.ENOENT, error.reason or 'No such file') from None
+        except asyncssh.SFTPPermissionDenied as error:
+            raise PermissionError(errno.EACCES, error.reason or 'Permission denied') from None
         except asyncssh.SFTPError as error:
             raise OSError(f'Robot SFTP error: {error.reason or type(error).__name__}') from None
         except asyncssh.Error as error:
             raise ConnectionError(f'Robot connection lost: {error.reason or type(error).__name__}') from None
 
-    def lstat(self, path):
-        """Attributes named like paramiko's: st_mode, st_size, st_mtime."""
-        attrs = self.wait(self.submit(self._sftp.lstat, path))
-        return SimpleNamespace(st_mode=attrs.permissions, st_size=attrs.size, st_mtime=attrs.mtime)
+    def stat(self, path):
+        return _attributes(self.wait(self.submit(self._sftp.stat, path)))
 
-    def open(self, path, size=None):
-        """``size`` (when known) limits read-ahead, so small files do not request 8 MiB past their end."""
-        return RemoteFile(self, self.wait(self.submit(
-            self._sftp.open, path, 'rb', block_size=0)), size)
+    def lstat(self, path):
+        return _attributes(self.wait(self.submit(self._sftp.lstat, path)))
+
+    def readlink(self, path):
+        return self.wait(self.submit(self._sftp.readlink, path))
+
+    def listdir(self, path):
+        return [_attributes(entry.attrs, entry.filename) for entry in self.wait(self.submit(self._sftp.readdir, path))
+                if entry.filename not in ('.', '..')]
+
+    def open(self, path):
+        return self.submit(self._sftp.open, path, 'rb', block_size=0)
 
     def close(self):
         """Safe from any thread; pending reads are cancelled so blocked workers return."""
@@ -174,18 +197,32 @@ class FastSFTP:
             pass
 
 
+def _attributes(attrs, filename=''):
+    """Named like paramiko's."""
+    return SimpleNamespace(filename=filename, st_mode=attrs.permissions, st_size=attrs.size, st_mtime=attrs.mtime)
+
+
 class RemoteFile:
     """Sequential reader with a FIFO of parallel block reads; supports the calls ``copy_remote`` makes.
+
+Blocks are asked over the least busy of ``sessions``, so a faster connection carries more of the file. ``size`` (when
+known) limits read-ahead to the file and one probe for its end.
 
 Each wait covers one 32 KiB block, so the idle timeout still means "no data
 arrived", even on links far slower than the data in flight.
 """
 
-    def __init__(self, session, handle, size=None):
-        self._session, self._handle = session, handle
-        # Enough requests to cover the expected size plus one EOF probe, at most IN_FLIGHT.
-        self._depth = IN_FLIGHT if size is None else max(1, min(IN_FLIGHT, -(-size // BLOCK_SIZE) + 1))
-        self._pending = deque()
+    def __init__(self, sessions, path, size=None):
+        opening = [(session, session.open(path)) for session in sessions]
+        self._handles = []
+        self._pending = deque()  # (offset, length, session, handle, future)
+        try:
+            for session, future in opening:
+                self._handles.append((session, session.wait(future)))
+        except BaseException:
+            self.close()
+            raise
+        self._size = size
         self._buffer = bytearray()
         self._position = self._requested = 0
         self._ended = False
@@ -198,16 +235,28 @@ arrived", even on links far slower than the data in flight.
 
     def _cancel(self):
         while self._pending:
-            self._pending.popleft()[1].cancel()
+            self._pending.popleft()[-1].cancel()
 
     def close(self):
         self._cancel()
-        handle, self._handle = self._handle, None
-        if handle is not None:
+        handles, self._handles = self._handles, []
+        for session, handle in handles:
             try:
-                self._session.wait(self._session.submit(handle.close), timeout=SSH_TIMEOUT)
-            except (OSError, ConnectionError, TimeoutError):
+                session.submit(handle.close)  # nothing depends on the answer, a round trip away
+            except ConnectionError:
                 pass
+
+    def _ask_ahead(self):
+        """Fill the connections up to IN_FLIGHT, but keep at least one block of this file on its way."""
+        while not self._pending or self._size is None or self._requested <= self._size:
+            session, handle = min(self._handles, key=lambda item: item[0].waiting)
+            if self._pending and session.waiting >= IN_FLIGHT:
+                return
+            left = BLOCK_SIZE if self._size is None else self._size - self._requested
+            length = min(BLOCK_SIZE, left) if left > 0 else BLOCK_SIZE
+            self._pending.append((self._requested, length, session, handle,
+                                  session.read(handle, length, self._requested)))
+            self._requested += length
 
     def _read_at(self, offset, length):
         if offset != self._position:
@@ -217,27 +266,24 @@ arrived", even on links far slower than the data in flight.
             self._ended = False
         if self._ended and not self._buffer:
             # Past the end seen so far: a growing log may have more now.
-            block = self._session.wait(self._session.submit(self._handle.read, length, offset))
+            session, handle = self._handles[0]
+            block = session.wait(session.read(handle, length, offset))
             self._position += len(block)
             self._requested = self._position
             return block
         while len(self._buffer) < length and not self._ended:
-            while len(self._pending) < self._depth:
-                self._pending.append((self._requested, self._session.submit(
-                    self._handle.read, BLOCK_SIZE, self._requested)))
-                self._requested += BLOCK_SIZE
-            offset, future = self._pending.popleft()
-            data = self._session.wait(future)
+            self._ask_ahead()
+            offset, wanted, session, handle, future = self._pending.popleft()
+            data = session.wait(future)
             # A server may answer with fewer bytes than asked without being at
             # the end; only an empty reply means end of file.
-            while data and len(data) < BLOCK_SIZE:
-                more = self._session.wait(self._session.submit(
-                    self._handle.read, BLOCK_SIZE - len(data), offset + len(data)))
+            while data and len(data) < wanted:
+                more = session.wait(session.read(handle, wanted - len(data), offset + len(data)))
                 if not more:
                     break
                 data += more
             self._buffer += data
-            if len(data) < BLOCK_SIZE:
+            if len(data) < wanted:
                 self._ended = True
                 self._cancel()
                 self._requested = self._position + len(self._buffer)

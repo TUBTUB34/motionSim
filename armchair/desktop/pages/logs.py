@@ -4,14 +4,15 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from armchair.application.jobs import Refused
-from armchair.application.logs import READING, fetch_and_load, log_pair
-from armchair.application.ports import LOG_PATH
+from armchair.application.logs import READING, fetch_logs, saved_logs
+from armchair.application.ports import FLIGHT_FOLDER, LOG_PATH
+from armchair.application.robot_pull import RobotPaths
 from armchair.desktop.charts.logs import KINDS, IncidentChart
 from armchair.desktop.kit import dialogs
 from armchair.desktop.kit.page import Page
 from armchair.desktop.kit.table import DataTable
 from armchair.desktop.kit.theme import ScrollableFrame, status_color
-from armchair.desktop.kit.widgets import ConnectionForm, JobProgress
+from armchair.desktop.kit.widgets import JobProgress, RobotLine, observe
 from armchair.domain.log_charts import ALL_CODES, ALL_INCIDENTS, ALL_SOURCES, chart_series, select_events
 from armchair.domain.log_events import CATEGORIES
 from armchair.domain.robots import JOINTS
@@ -27,6 +28,7 @@ class LogsPage(Page):
     def __init__(self, parent, services):
         super().__init__(parent, services)
         self.data = None
+        self._saved = {}         # label -> paths of the logs in the project
         self.selected = []       # incidents that pass the filters, newest first
         self._wrapped = []       # labels that follow the width of the page
         self.columnconfigure(1, weight=1)
@@ -50,6 +52,8 @@ class LogsPage(Page):
         self.status.set('Ready · Fetch a robot log or open a local file')
         self.summary('No log loaded')
         self.chart.show_text('Fetch or open a robot log to begin')
+        observe(self, services.archives.changed, self.list_saved)
+        self.list_saved()
 
     # Building ------------------------------------------------------------------------
     def _build_sidebar(self):
@@ -58,15 +62,19 @@ class LogsPage(Page):
         scroll.grid(row=1, column=0, sticky='ns', padx=(12, 14), pady=12)
         side = scroll.content
         side.bind('<Configure>', lambda _event: scroll.canvas.configure(width=side.winfo_reqwidth()), add='+')
-        ttk.Label(side, text='ROBOT CONNECTION', style='Section.Panel.TLabel').pack(anchor='w', pady=(0, 4))
-        self.connection = ConnectionForm(side, self.services, stacked=True)
-        self.connection.pack(fill='x')
+        ttk.Label(side, text='SAVED IN THIS PROJECT', style='Section.Panel.TLabel').pack(anchor='w', pady=(0, 4))
+        self.saved = ttk.Combobox(side, state='readonly', width=29)
+        self.saved.pack(fill='x', pady=(0, 14))
+        self.saved.bind('<<ComboboxSelected>>', lambda _event: self.open_saved())
+        ttk.Label(side, text='FROM THE ROBOT', style='Section.Panel.TLabel').pack(anchor='w', pady=(0, 4))
+        self.robot = RobotLine(side, self.services, stacked=True)
+        self.robot.pack(fill='x')
         self.remote_path = tk.StringVar(value=LOG_PATH)
         ttk.Label(side, text='Remote log file', style='Panel.TLabel').pack(anchor='w', pady=(3, 2))
         ttk.Entry(side, textvariable=self.remote_path, width=29).pack(fill='x')
-        ttk.Label(side, text='Includes matching .bak history.\nPassword stays in memory.',
+        ttk.Label(side, text='Includes matching .bak history.\nKept in the robot’s backup file.',
                   style='Muted.Panel.TLabel').pack(anchor='w', pady=6)
-        self.fetch_button = ttk.Button(side, text='Fetch log & graph', style='Accent.TButton', command=self.fetch)
+        self.fetch_button = ttk.Button(side, text='Fetch newest log', style='Accent.TButton', command=self.fetch)
         self.fetch_button.pack(fill='x', pady=(4, 6))
         self.open_button = ttk.Button(side, text='Open local log…', command=self.open_file)
         self.open_button.pack(fill='x')
@@ -172,39 +180,44 @@ class LogsPage(Page):
         (self.progress.begin if busy else self.progress.end)()
 
     # Loading -------------------------------------------------------------------------
+    def list_saved(self):
+        """Offer the logs that backups and earlier fetches left in the project."""
+        self.services.jobs.start('Saved logs', lambda job: saved_logs(self.services.archives, job.check), background=True,
+                                 done=self._listed_saved, failed=self.status.set)
+
+    def _listed_saved(self, found):
+        chosen = self.saved.get()
+        self._saved = dict(found)
+        self.saved.configure(values=tuple(self._saved))
+        self.saved.set(chosen if chosen in self._saved else '' if found else 'None yet')
+        if found and self.data is None and self.job is None:
+            self.saved.current(0)
+            self.open_saved()
+
+    def open_saved(self):
+        self.saved.selection_clear()
+        label = self.saved.get()
+        paths, adapters = self._saved[label], self.services.adapters
+
+        def load(job):
+            job.status(READING)
+            return adapters.load_logs(paths, job.check, source=f'{label} · ' + ' + '.join(path.name for path in paths))
+        self._load('Log analysis', load)
+
+    def project_changed(self):
+        self.list_saved()
+
     def fetch(self):
         if self.job is not None:
             return
         try:
-            credentials, remote_path = self.connection.credentials(), self.remote_path.get()
-            log_pair(remote_path)
+            credentials, paths = self.robot.credentials(), RobotPaths(self.remote_path.get(), FLIGHT_FOLDER)
         except (Refused, ValueError) as error:
-            self.status.set(f'Connection error: {error}')
-            dialogs.showerror('Cannot fetch robot logs', str(error), parent=self)
+            self.status.set(f'Log not fetched · {error}')
             return
-        save_to = None
-        if dialogs.askyesno('Save robot logs?', 'Would you also like to save the downloaded log files on this PC?',
-                            parent=self):
-            save_to = filedialog.asksaveasfilename(
-                parent=self, title='Save robot logs', initialfile='log_history.txt', defaultextension='.txt',
-                initialdir=self.services.workspace.dialog_start('logs', saving=True),
-                filetypes=[('Robot log', '*.txt')])
-            if save_to and not self._may_replace(Path(save_to)):
-                return
         services = self.services
-        self._load('Log download', lambda job: fetch_and_load(
-            services.robot_files, credentials, job, remote_path=remote_path, save_to=save_to,
-            load_logs=services.adapters.load_logs, save_log_pair=services.adapters.save_log_pair), credentials)
-
-    def _may_replace(self, destination):
-        """The file dialog asked about the .txt; its .bak is replaced too, so that needs its own answer."""
-        partner = destination.with_suffix('.bak')
-        if partner == destination:
-            self.status.set('Choose a .txt filename to save both log files.')
-            return False
-        return not partner.exists() or dialogs.askyesno(
-            'Replace saved backup log?', f'Also replace {partner} if the robot has a backup log?',
-            parent=self, default='no')
+        self._load('Log download', lambda job: fetch_logs(services.robot_files, services.archives, credentials, job,
+                                                          paths=paths, load_logs=services.adapters.load_logs), credentials)
 
     def open_file(self):
         path = filedialog.askopenfilename(parent=self, title='Open robot log',
@@ -236,10 +249,10 @@ class LogsPage(Page):
                                        'Peak stops use rolling wall-clock windows within each log session.')
         self.summary(f'{len(data.events):,} incidents · {data.source}')
         self.reset()
-        if data.metadata.get('save_error'):
-            self.status.set(f'Graph loaded · Could not save logs: {data.metadata["save_error"]}')
-        elif data.metadata.get('saved_logs'):
-            self.status.set('Graph loaded · Saved logs: ' + ' + '.join(data.metadata['saved_logs']))
+        if data.metadata.get('saved_in'):
+            self.status.set(f'Graph loaded · Logs saved in {data.metadata["saved_in"]}')
+            self.saved.set('')
+            self.services.archives.changed.emit()
 
     # Filtering -----------------------------------------------------------------------
     def reset(self):

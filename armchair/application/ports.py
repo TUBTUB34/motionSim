@@ -49,6 +49,7 @@ class Remote(Protocol):
         """Use the open connection for another job, whose cancellation then closes it."""
     def stat(self, path): ...
     def lstat(self, path): ...
+    def readlink(self, path): ...
     def listdir(self, path):
         """Yield entries with ``filename`` and attributes, from bulk metadata requests."""
     def read(self, path, limit):
@@ -59,17 +60,13 @@ class Remote(Protocol):
         """Copy exactly ``size`` bytes, or up to ``grow_to`` for a file still being written. Returns the count."""
     def each(self, function, items):
         """Call ``function(item)`` for all items, overlapping them when the engine allows it."""
-    def make_archive(self, sources, folder):
-        """tar ``sources`` into ``backup.tar`` in a new private ``folder`` on the robot.
-
-        Returns the files that the robot changed while they were read.
-        """
-    def remove_archive(self, path): ...
     def close(self): ...
 
 
 class RobotFiles(Protocol):
     def connect(self, credentials, job, *, expect='') -> Remote:
         """Connect and verify. ``expect`` is a fingerprint that must not have changed."""
+    def reachable(self, ip):
+        """Whether something answers on the SSH port of this address, found out within seconds."""
     def transient(self, error):
         """True when the connection dropped, so the same request may succeed after reconnecting."""

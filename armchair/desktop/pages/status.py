@@ -7,7 +7,7 @@ from armchair.application.status import analyze_folder
 from armchair.application.status_collection import SourceCollection
 from armchair.desktop.kit import theme
 from armchair.desktop.kit.page import Page
-from armchair.desktop.kit.widgets import ConnectionForm, JobProgress, TextPanel
+from armchair.desktop.kit.widgets import JobProgress, RobotLine, TextPanel
 from armchair.desktop.status_outline import INTRODUCTION, IN_PROGRESS, outline
 from armchair.domain.incidents import unique
 from armchair.domain.matching import log_zone
@@ -64,8 +64,8 @@ class StatusPage(Page):
         self.cancel_button.pack(side='right')
         self.advanced_button = ttk.Button(controls, text='Advanced…', command=self.toggle_advanced)
         self.advanced_button.pack(side='right', padx=8)
-        self.connection = ConnectionForm(area, self.services)
-        self.connection.grid(row=1, column=0, sticky='ew', pady=(12, 0))
+        self.robot = RobotLine(area, self.services)
+        self.robot.grid(row=1, column=0, sticky='ew', pady=(12, 0))
         self._build_advanced(area)
         ttk.Entry(area, textvariable=self.folder, state='readonly').grid(row=3, column=0, sticky='ew', pady=(12, 6))
         ttk.Label(area, textvariable=self.notice, wraplength=1050).grid(row=4, column=0, sticky='w')
@@ -119,7 +119,7 @@ class StatusPage(Page):
         for widget in self._inputs:
             widget.configure(state='disabled' if busy else 'normal')
         self.selector.configure(state='disabled' if busy else 'readonly')
-        self.connection.set_enabled(not busy)
+        self.robot.set_enabled(not busy)
         self.cancel_button.configure(state='normal' if busy else 'disabled')
         self.export_button.configure(state='normal' if self.report and not busy else 'disabled')
         (self.progress.begin if busy else self.progress.end)()
@@ -136,7 +136,7 @@ class StatusPage(Page):
 
     def change_source(self):
         robot = self.source.get() == ROBOT
-        (self.connection.grid if robot else self.connection.grid_remove)()
+        (self.robot.grid if robot else self.robot.grid_remove)()
         self.source_button.configure(text='Collect & analyze…' if robot else 'Choose folder & analyze…')
 
     def toggle_advanced(self):
@@ -161,21 +161,17 @@ class StatusPage(Page):
         """Everything the user could have mistyped is refused here, before minutes of downloading."""
         services, workspace = self.services, self.services.workspace
         log_zone(self.log_offset.get())
-        credentials = self.connection.credentials()
-        destination = workspace.robot_path('status',
-                                           credentials.ip) if services.link.active else filedialog.askdirectory(
-            parent=self, title='Save a new robot diagnostic dataset in…', mustexist=True,
-            initialdir=workspace.dialog_start('status', saving=True))
-        if not destination:
-            return
-        collection = SourceCollection(services.robot_files, credentials, destination=destination, workspace=workspace,
-                                      adapters=services.adapters, log_path=self.log_path.get(),
+        credentials = self.robot.credentials()
+        destination = workspace.robot_path('status', credentials.ip)
+        collection = SourceCollection(services.robot_files, services.archives, credentials, destination=destination,
+                                      workspace=workspace, adapters=services.adapters, log_path=self.log_path.get(),
                                       flight_folder=self.flight_folder.get())
 
         def stopped(message='Collection stopped.'):
+            services.archives.changed.emit()
             self.status.set(collection.message or message)
             retained = []
-            if collection.folder:
+            if any(record['path'] for record in collection.records):
                 self.folder.set(str(collection.folder))
                 retained = [f'{collection.folder}\nChoose this folder in Local folder mode to analyze retained files.']
             self._display('Collection stopped', [('Result', [self.status.get()]), ('Coverage', collection.warnings),
@@ -186,7 +182,11 @@ class StatusPage(Page):
         self.status.set(f'Connecting to robot… Saving into {destination}')
         self.start('Robot Status collection', collection.run, credentials=credentials, failed=stopped,
                    cancelled=stopped,
-                   done=lambda _collection: self.analyze(collection.folder, collected=collection.message + ' '))
+                   done=lambda _collection: self._collected(collection))
+
+    def _collected(self, collection):
+        self.services.archives.changed.emit()
+        self.analyze(collection.folder, collected=collection.message + ' ')
 
     def analyze(self, path, *, collected=''):
         services, offset = self.services, self.log_offset.get().strip()

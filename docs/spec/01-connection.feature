@@ -49,24 +49,22 @@ Feature: Connect to a robot
     And live joints, recording and the 3D view keep working in robot base coordinates
 
   @CON-06
-  Scenario: One robot identity for all pages
-    Given a robot is connected with an SSH password
+  Scenario: One robot for all pages
+    Given I chose a robot with an SSH password
     When I open Logs, Backups, Flight retrieval, Program check or Robot Status
-    Then the page uses the connected robot's address and credentials
-    And its own credential fields are hidden
-    And values typed earlier on that page cannot override the connected robot
+    Then the page names that robot and uses its address and credentials, without fields of its own
 
   @CON-07
-  Scenario: Connected without an SSH password
+  Scenario: Chosen without an SSH password
     Given a robot is connected without an SSH password
     When I start a download from any page
-    Then nothing is transferred
-    And I am told to add the password to the connection and reconnect
+    Then nothing is transferred, and the robot panel opens and asks for the password
+    And adding the password does not interrupt live data or a recording
 
   @CON-08
   Scenario: Work offline
-    When I open a page that downloads from a robot
-    Then I can enter an address, username and password on that page
+    When I choose a robot for downloads only
+    Then every page can download from it, and no live connection is made
     And analysing local files needs no robot at all
 
   @CON-09
@@ -76,7 +74,7 @@ Feature: Connect to a robot
     Then the last pose stays on screen, labelled as last received
     And an active recording is stopped and kept
     When I reconnect
-    Then a fresh session starts and earlier connection-bound listings are no longer used
+    Then a fresh session starts, and nothing of the earlier one is shown as current
 
   @CON-10
   Scenario: The robot source is offered once per connection
@@ -107,7 +105,14 @@ Feature: Connect to a robot
 
   @addresses @CON-14
   Scenario: Saved addresses
-    When I save an address, or start a valid connection or download
-    Then it appears once, in canonical form, in every address list
-    And up to 50 addresses are kept, and a full list never drops one silently
-    And forgetting an address does not disconnect the robot
+    When I connect to a robot, choose one or back one up
+    Then its address appears once, in canonical form, in every address list
+    And up to 50 addresses are kept, and a full list keeps those it has and does not stop the work
+    And removing an address in Settings does not disconnect the robot
+
+  @CON-15
+  Scenario: Connect or change robot from any page
+    When I open the robot panel in the top bar
+    Then I can connect, disconnect or change to another robot without leaving the page
+    And a robot that I used before in this session is filled in with its own login, which no other robot gets
+    And changing robot during a recording asks first, and keeps the stopped recording

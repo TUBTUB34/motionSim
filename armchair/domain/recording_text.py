@@ -38,6 +38,14 @@ def series_label(report, metric, joint, target=False):
     return 'Actual'
 
 
+def day_text(moment):
+    return f'{moment:%A} {moment.day} {moment:%B %Y}'
+
+
+def moment_text(moment):
+    return f'{moment.day} {moment:%b %Y}, {moment:%H:%M:%S}'
+
+
 def headline(report):
     metadata = report.metadata
     rate = metadata.get('sample_rate_hz')

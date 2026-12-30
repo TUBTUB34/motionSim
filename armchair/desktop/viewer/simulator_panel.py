@@ -29,6 +29,7 @@ class SimulatorPanel(ttk.Frame):
         self.recorded = PlaybackPanel(self, services)
         observe(self, services.link.changed, self._follow_mounting)
         observe(self, services.playback.loaded, self._follow_mounting)
+        self.show(LIVE_ROBOT)
 
     def show(self, source):
         """Going back to live pauses the recording where it is, so it does not run on unseen."""

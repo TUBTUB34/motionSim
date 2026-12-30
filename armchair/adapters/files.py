@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import tempfile
+import time
 
 
 @contextmanager
@@ -23,11 +24,21 @@ def atomic_file(destination, mode='wb', *, check=lambda: None, **options):
             stream.flush()
             os.fsync(stream.fileno())
         check()
-        os.replace(temporary, stream.destination)
+        _replace(temporary, stream.destination)
         temporary = None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _replace(source, destination):
+    """On Windows a virus scanner, OneDrive or another page may have the old file open for a moment."""
+    for _ in range(20 if os.name == 'nt' else 0):
+        try:
+            return os.replace(source, destination)
+        except PermissionError:
+            time.sleep(.1)
+    os.replace(source, destination)
 
 
 def write_text(destination, text):

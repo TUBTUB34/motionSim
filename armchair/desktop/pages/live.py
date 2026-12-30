@@ -254,6 +254,7 @@ class LivePage(Page):
 
     def _saved(self, path):
         self.saved_path = path
+        self.services.archives.changed.emit()  # Flight reports lists it
         self.capture.discard_recording()
         self.note.set('')
         self.status.set(f'Saved {path} · Open it in Flight reports to analyse, replay or export a PDF.')

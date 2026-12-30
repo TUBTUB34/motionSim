@@ -3,11 +3,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from tests.rebuild.fakes import PASSWORD, FakeRemote, FakeRobotFiles, needs_window, open_shell, run_window
+from armchair.application.logs import fetch_logs
+from armchair.application.ports import FLIGHT_FOLDER, LOG_PATH
+from armchair.application.robot_pull import RobotPaths
+from tests.rebuild.fakes import DirectJob, FakeRemote, FakeRobotFiles, choose_robot, needs_window, open_shell, run_window
 from tests.rebuild.test_log_events import line
 from tests.spec import proves
 
-DIALOGS = 'armchair.desktop.pages.logs.dialogs'
 FILES = 'armchair.desktop.pages.logs.filedialog'
 
 
@@ -33,25 +35,21 @@ class LogsPageTests(unittest.TestCase):
             self.page.open_file()
         self.finish()
 
-    def fetch(self, *, save_to=None):
-        self.page.connection.ip.set('192.0.2.5')
-        self.page.connection.password.set(PASSWORD)
-        with patch(f'{DIALOGS}.askyesno', return_value=save_to is not None), \
-                patch(f'{FILES}.asksaveasfilename', return_value=str(save_to or '')):
-            self.page.fetch()
+    def fetch(self):
+        choose_robot(self.shell.services)
+        self.page.fetch()
         self.finish()
 
     def codes(self):
         return [event['code'] for event in self.page.selected]
 
     @proves('LOG-01', 'LOG-02', 'LOG-03')
-    def test_fetching_shows_the_log_says_what_is_missing_and_keeps_a_copy(self):
-        chosen = self.folder / 'copy.txt'
-        self.fetch(save_to=chosen)
+    def test_fetching_shows_the_log_says_what_is_missing_and_keeps_it(self):
+        self.fetch()
         self.assertEqual(self.codes(), ['C157A1', 'C171A10'])
         self.assertIn('Backup not found · Current log only', self.page.coverage.cget('text'))
-        self.assertEqual(self.page.status.get(), f'Graph loaded · Saved logs: {chosen}')
-        self.assertEqual(chosen.read_bytes(), self.remote.files['/root/log_history.txt'])
+        path, = self.shell.services.archives.folder.iterdir()
+        self.assertEqual(self.page.status.get(), f'Graph loaded · Logs saved in {path.name}')
         self.assertIn('2 incidents', self.shell.services.summaries['Logs'])
 
     @proves('LOG-02', 'NFR-06')
@@ -61,8 +59,7 @@ class LogsPageTests(unittest.TestCase):
         self.fetch()
         self.assertTrue(self.page.status.get().startswith('Log not loaded'))
         self.assertEqual(self.codes(), ['C153A0'])
-        with patch(f'{DIALOGS}.askyesno', return_value=False):
-            self.page.fetch()
+        self.page.fetch()
         self.assertEqual(str(self.page.fetch_button.cget('state')), 'disabled')
         self.page.cancel()
         self.finish()
@@ -70,24 +67,29 @@ class LogsPageTests(unittest.TestCase):
         self.assertEqual((self.codes(), str(self.page.fetch_button.cget('state'))), (['C153A0'], 'normal'))
 
     @proves('LOG-03')
-    def test_an_existing_backup_log_is_replaced_only_after_asking(self):
-        (self.folder / 'copy.bak').write_text('older')
-        self.page.connection.ip.set('192.0.2.5')
-        self.page.connection.password.set(PASSWORD)
-        for name, answers in (('copy.txt', [True, False]), ('copy.bak', [True])):
-            with self.subTest(name), patch(f'{DIALOGS}.askyesno', side_effect=answers) as ask, \
-                    patch(f'{FILES}.asksaveasfilename', return_value=str(self.folder / name)):
-                self.page.fetch()
-                self.assertEqual(ask.call_count, len(answers))
-            self.assertIsNone(self.page.job)
-        self.assertEqual(self.remote.connections, 0)
+    def test_the_newest_saved_log_opens_by_itself_and_never_replaces_another(self):
+        services = self.shell.services
+        choose_robot(services)
+        fetch_logs(services.robot_files, services.archives, services.link.credentials(), DirectJob(),
+                   paths=RobotPaths(LOG_PATH, FLIGHT_FOLDER), load_logs=services.adapters.load_logs)
+        services.archives.changed.emit()
+        self.assertTrue(run_window(self.shell, lambda: self.page.data is not None and self.page.job is None))
+        self.assertIn('192.0.2.5', self.page.saved.get())
+        self.assertEqual(self.codes(), ['C157A1', 'C171A10'])
+        self.open_log(line())
+        services.archives.changed.emit()
+        run_window(self.shell, lambda: not services.jobs._running)
+        self.assertEqual(self.codes(), ['C153A0'])
+        self.page.saved.current(0)
+        self.page.saved.event_generate('<<ComboboxSelected>>')
+        self.finish()
+        self.assertEqual(self.codes(), ['C157A1', 'C171A10'])
 
-    @proves('LOG-01')
-    def test_a_missing_password_is_explained_before_anything_starts(self):
-        self.page.connection.ip.set('192.0.2.5')
-        with patch(f'{DIALOGS}.showerror') as shown:
-            self.page.fetch()
-        self.assertIn('SSH username and password', shown.call_args.args[1])
+    @proves('LOG-01', 'CON-07')
+    def test_without_a_robot_the_panel_opens_and_nothing_starts(self):
+        self.page.fetch()
+        self.assertTrue(self.shell.robot_panel.shown)
+        self.assertIn('Choose a robot', self.page.status.get())
         self.assertEqual((self.page.job, self.remote.connections), (None, 0))
 
     @proves('LOG-04')

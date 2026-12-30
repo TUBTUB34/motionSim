@@ -129,9 +129,11 @@ class ChartTests(LiveCase):
         shown = []
         with patch.object(live_readouts.LiveReadouts, 'show_values',
                           lambda *_args: shown.append(self.capture.received)):
-            start = self.capture.received
-            self.wait(lambda: self.capture.received >= start + 80)  # two seconds
-        self.assertTrue(5 <= len(shown) <= 13, len(shown))
+            start, started = self.capture.received, time.monotonic()
+            self.wait(lambda: self.capture.received >= start + 80)
+            seconds = time.monotonic() - started  # about two; many more on a busy computer
+        self.assertGreaterEqual(len(shown), 5)
+        self.assertLess(len(shown) / seconds, 6.5)
         self.assertGreaterEqual(self.link.sample.timestamp, self.capture.snapshot(1., ())[TIMESTAMP][0])
 
 

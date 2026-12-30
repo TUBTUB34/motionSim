@@ -3,6 +3,7 @@
 Everything that is left out, and why, is listed: a review may not look more complete than it is.
 """
 from dataclasses import dataclass, field, replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,6 @@ import zipfile
 from armchair.adapters.files import read_bounded
 from armchair.adapters.log_files import read_events
 from armchair.adapters.recordings import load_recording
-from armchair.application.flights import file_digest
 from armchair.domain.log_events import MAX_LOG_BYTES, LogData
 from armchair.domain.matching import identity
 from armchair.domain.recording import MAX_TELEMETRY_BYTES, TELEMETRY_MEMBER
@@ -96,6 +96,16 @@ def _candidates(root, check, warnings):
                 return paths
             paths.append(path)
     return paths
+
+
+def file_digest(path, check):
+    """SHA-256 of a file of any size."""
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        while block := stream.read(MIB):
+            check()
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _is_log(path):

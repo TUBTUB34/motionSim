@@ -7,6 +7,7 @@ import re
 import zipfile
 import zlib
 
+from armchair.application.archives import open_saved, saved_state
 from armchair.domain.installation import decode_installation
 from armchair.domain.recording import (MAX_TELEMETRY_BYTES, TELEMETRY_MEMBER, build_report, read_csv,
                                        recorded_installation)
@@ -14,6 +15,8 @@ from armchair.domain.recording import (MAX_TELEMETRY_BYTES, TELEMETRY_MEMBER, bu
 MAX_CONTEXT_BYTES = 4 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_MEMBERS = 10_000
+ARM_FILE = 'files/urcontrol/urcontrol.conf'
+DAMAGED = zipfile.BadZipFile, zlib.error, EOFError, RuntimeError
 
 
 def discover_recordings(folder, check=lambda: None):
@@ -36,16 +39,35 @@ def _has_telemetry(path):
 
 
 def load_recording(path):
-    """A FlightReport. The four most recent, unchanged files are cached."""
+    """A FlightReport of a file, on disk or inside a backup. The four most recent, unchanged files are cached."""
     path = Path(path).resolve()
-    stat = path.stat()
-    if stat.st_size > MAX_TELEMETRY_BYTES:
+    modified, size = saved_state(path)
+    if size > MAX_TELEMETRY_BYTES:
         raise ValueError('Flight file exceeds the 256 MiB size limit.')
-    return _load(path, stat.st_mtime_ns, stat.st_size)
+    return _load(path, modified, size)
+
+
+def recorded_program(path):
+    """The program that a recording names, or ''. Reads only its summary."""
+    path = Path(path)
+    return _program(path, *saved_state(path)) if path.suffix.lower() == '.zip' else ''
+
+
+@lru_cache(maxsize=4096)
+def _program(path, _modified, _size):
+    try:
+        with open_saved(path) as stream, zipfile.ZipFile(stream) as archive:
+            found = re.search(r'^Current Program Name:[ \t]*(.+?)\s*$', _context(archive, 'summary.log'), re.MULTILINE)
+    except (OSError, ValueError, *DAMAGED):
+        return ''
+    return found[1] if found else ''
 
 
 def validate_recording(path, check):
     """Read every member for its checksum within a bounded budget, then parse. Used before a download is published."""
+    if Path(path).suffix.lower() == '.csv':
+        load_recording(path)
+        return
     with zipfile.ZipFile(path) as archive:
         members = archive.infolist()
         if TELEMETRY_MEMBER not in archive.namelist():
@@ -64,14 +86,14 @@ def validate_recording(path, check):
 def _load(path, _modified, _size):
     suffix = path.suffix.lower()
     if suffix == '.csv':
-        with path.open(encoding='utf-8-sig', errors='replace', newline='') as stream:
+        with open_saved(path) as raw, io.TextIOWrapper(raw, encoding='utf-8-sig', errors='replace', newline='') as stream:
             return build_report(path, read_csv(stream))
     if suffix != '.zip':
         raise ValueError('Choose a recording ZIP or telemetry CSV. URA files contain program statistics, not flight motion.')
     try:
-        with zipfile.ZipFile(path) as archive:
+        with open_saved(path) as stream, zipfile.ZipFile(stream) as archive:
             return _load_archive(path, archive)
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as error:
+    except DAMAGED as error:
         raise ValueError(f'Cannot read flight ZIP: {error}') from error
 
 
@@ -98,8 +120,14 @@ def _load_archive(path, archive):
             metadata = {}
     return build_report(path, telemetry, summary=summary,
                         script=_context(archive, 'files/polyscope.in.memory.program.script'),
-                        config=_context(archive, 'files/urcontrol/urcontrol.conf'), archive_metadata=metadata,
+                        config=_context(archive, _arm_file(archive)), archive_metadata=metadata,
                         installation=_installation(archive, summary, metadata, warnings))
+
+
+def _arm_file(archive):
+    """The arm's dimensions. Newer controllers save the file under its own name, such as urcontrol.conf.UR30."""
+    names = [name for name in archive.namelist() if name.startswith(f'{ARM_FILE}.')]
+    return names[0] if len(names) == 1 and ARM_FILE not in archive.namelist() else ARM_FILE
 
 
 def _context(archive, name):

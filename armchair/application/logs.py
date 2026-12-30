@@ -1,65 +1,42 @@
-"""Fetch the robot log and its rotated history, read-only, and analyse them as one timeline."""
-from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
-
-from armchair.application.ports import absolute_robot_path
-from armchair.application.transfer_progress import download_progress
-from armchair.domain.log_events import MAX_LOG_BYTES
+"""Robot logs: fetch the log and its rotated history into the project, and offer the ones already there."""
+from armchair.application.robot_pull import RobotPull
+from armchair.application.robot_session import RobotSession
 
 READING = 'Reading log and preparing charts…'
 
 
-def log_pair(path):
-    """(current log, rotated .bak) from the robot path of either one; together they are one history."""
-    current = PurePosixPath(absolute_robot_path(path, 'Enter an absolute robot log path.'))
-    if current.suffix.lower() == '.bak':
-        current = current.with_suffix('.txt')
-    return str(current), str(current.with_suffix('.bak'))
+def saved_logs(archives, check=lambda: None):
+    """[(label, paths oldest first)] of every archive in the project that holds a log, newest first."""
+    return [(f'{archive.label} · {archive.path.stem[-10:]}' if archive.robot else archive.label, archive.logs())
+            for archive in archives.all(check) if archive.logs()]
 
 
-def fetch_logs(robot_files, credentials, job, *, remote_path, folder):
-    """Download into ``folder``. Returns (paths, oldest first, whether the rotated log was missing).
+def fetch_logs(robot_files, archives, credentials, job, *, paths, load_logs):
+    """LogData from the robot; the files themselves are kept in the robot's archive.
 
     Only a missing rotated log is acceptable; any other error fails the fetch rather than show partial history.
     """
-    current, rotated = log_pair(remote_path)
-    paths, missing_backup = [], False
-    job.status('Connecting to robot over SSH…')
-    with robot_files.connect(credentials, job) as remote:
-        for path in (rotated, current):
-            try:
-                size = remote.stat(path).st_size
-            except FileNotFoundError:
-                if path == current:
-                    raise
-                missing_backup = True
-                continue
-            if size > MAX_LOG_BYTES:
-                raise ValueError('Robot log exceeds 64 MiB per file. Retrieve a smaller log.')
-            local = Path(folder) / PurePosixPath(path).name
-            with local.open('wb') as stream:
-                # The robot keeps writing to its log, so rows appended meanwhile are included.
-                remote.download(path, stream, size, compress=True, grow_to=MAX_LOG_BYTES,
-                                progress=download_progress(remote, job, local.name, size))
-            paths.append(local)
-    return paths, missing_backup
-
-
-def fetch_and_load(robot_files, credentials, job, *, remote_path, save_to, load_logs, save_log_pair):
-    """LogData from the robot, with the original files also kept at ``save_to`` when given.
-
-    A failed save is reported in ``metadata['save_error']``: it must not cost the user the analysis.
-    """
-    with TemporaryDirectory(prefix='ur-log-') as folder:
-        paths, missing_backup = fetch_logs(robot_files, credentials, job, remote_path=remote_path, folder=folder)
-        job.progress(None)
-        job.status(READING)
-        data = load_logs(paths, job.check, source=f'{credentials.ip} · ' + ' + '.join(path.name for path in paths))
-        if missing_backup:
-            data.metadata['warning'] = 'Backup not found · Current log only'
-        if save_to:
-            try:
-                data.metadata['saved_logs'] = [str(path) for path in save_log_pair(paths, save_to, job.check)]
-            except (OSError, ValueError) as error:
-                data.metadata['save_error'] = job.redact(error)
+    session = RobotSession(robot_files, credentials)
+    with session.working(job):
+        pull = RobotPull(archives, session, job, transient=robot_files.transient, ip=credentials.ip, paths=paths,
+                         report=lambda progress: _show(job, progress))
+        listing = pull.list(['logs'])
+        if paths.log_path in listing.missing:
+            raise FileNotFoundError(f'The robot has no log at {paths.log_path}.')
+        result = pull.run(listing, ['logs'])
+        session.close()
+    if not result.complete:
+        raise result.stopped or OSError('; '.join(f'{path}: {reason}' for path, reason in result.problems.items()))
+    job.progress(None)
+    job.status(READING)
+    saved = [result.path / file.path.lstrip('/') for file in listing.files]
+    data = load_logs(saved, job.check, source=f'{credentials.ip} · ' + ' + '.join(path.name for path in saved))
+    data.metadata['saved_in'] = result.path.name
+    if listing.missing:
+        data.metadata['warning'] = 'Backup not found · Current log only'
     return data
+
+
+def _show(job, progress):
+    job.progress(progress.fraction)
+    job.status(f'Downloading {progress.text}')

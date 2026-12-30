@@ -5,6 +5,8 @@ import logging
 import os
 from pathlib import Path
 import socket
+import stat
+import tarfile
 import tempfile
 import threading
 import time
@@ -20,9 +22,11 @@ import paramiko
 from armchair.adapters.ssh import session as session_module
 from armchair.adapters.ssh.session import SshRobotFiles
 from armchair.adapters.ssh.trust import fingerprint
+from armchair.application.backups import back_up
 from armchair.application.jobs import Cancelled
-from armchair.application.ports import Credentials
-from tests.rebuild.fakes import PASSWORD, DirectJob
+from armchair.application.ports import FLIGHT_FOLDER, LOG_PATH, Credentials
+from armchair.application.robot_pull import RobotPaths
+from tests.rebuild.fakes import PASSWORD, DirectJob, temporary_services
 from tests.spec import proves
 
 
@@ -40,6 +44,8 @@ class Server(asyncssh.SSHServer):
 class PacedFiles(asyncssh.SFTPServer):
     """Sends slow.bin one block every .1 s, and nothing after the first two blocks of stalled.bin."""
 
+    PAUSE = .1
+
     def __init__(self, *args, **options):
         super().__init__(*args, **options)
         self._turn = asyncio.Lock()
@@ -48,28 +54,10 @@ class PacedFiles(asyncssh.SFTPServer):
         name = Path(os.fsdecode(file.name)).name
         if name == 'slow.bin':
             async with self._turn:
-                await asyncio.sleep(.1)
+                await asyncio.sleep(self.PAUSE)
         elif name == 'stalled.bin' and offset >= 65536:
             await asyncio.sleep(30)
         return super().read(file, offset, size)
-
-
-async def run_command(process):
-    """Just enough shell to run the adapter's tar command inside the served folder."""
-    import shlex
-    root, arguments = process.get_extra_info('root'), shlex.split(process.command)
-    target = Path(root, arguments[3].lstrip('/'))
-    missing = [source for source in arguments[4:] if not Path(root, source.lstrip('/')).exists()]
-    if missing:
-        process.stdout.write(f'tar: {missing[0]}: Permission denied')
-        process.exit(2)
-        return
-    if '/growing.txt' in arguments:
-        process.stdout.write('tar: /growing.txt: file changed as we read it\n')
-    if '/lost.txt' in arguments:
-        process.stdout.write('tar: /lost.txt: File removed before we read it\n')
-    target.write_bytes(b'tar of ' + ' '.join(arguments[4:]).encode())
-    process.exit(1 if {'/growing.txt', '/lost.txt'} & set(arguments) else 0)
 
 
 class SshTests(unittest.TestCase):
@@ -101,15 +89,13 @@ class SshTests(unittest.TestCase):
         root, connections = self.root, []
         self.connections = connections
 
-        class RootedServer(Server):
+        class RecordedServer(Server):
             def connection_made(self, connection):
                 connections.append(connection)
-                connection.set_extra_info(root=str(root))
 
         async def start():
-            return await asyncssh.create_server(RootedServer, '127.0.0.1', 0, server_host_keys=[key],
-                                                sftp_factory=lambda channel: PacedFiles(channel, chroot=str(root)),
-                                                process_factory=run_command)
+            return await asyncssh.create_server(RecordedServer, '127.0.0.1', 0, server_host_keys=[key],
+                                                sftp_factory=lambda channel: PacedFiles(channel, chroot=str(root)))
         self.server = asyncio.run_coroutine_threadsafe(start(), self.loop).result(10)
         self.port = self.server.sockets[0].getsockname()[1]
         self.addCleanup(self.stop_server)
@@ -210,6 +196,44 @@ class SshTests(unittest.TestCase):
                 self.assertEqual(remote.download('/file.bin', target, len(data), compress=True, progress=seen.append), len(data))
                 self.assertEqual((target.getvalue() == data, seen[-1], remote.engine), (True, len(data), engine))
 
+    @proves('NFR-04', 'NFR-09')
+    def test_large_files_are_read_over_several_verified_connections(self):
+        files = {f'/recording{number}.zip': os.urandom(1536 * 1024 + number) for number in range(3)}
+        for name, data in files.items():
+            (self.root / name[1:]).write_bytes(data)
+        remote, copies = self.connect(), {name: io.BytesIO() for name in files}
+        remote.each(lambda name: remote.download(name, copies[name], len(files[name])), list(files))
+        self.assertEqual({name: copy.getvalue() for name, copy in copies.items()}, files)
+        self.assertEqual(len(self.connections), 1 + session_module.CONNECTIONS)  # the first one verified the robot
+        self.assertEqual([session.waiting for session in remote._more], [0] * len(remote._more))
+
+    @proves('NFR-09')
+    def test_a_robot_that_refuses_further_connections_is_read_over_the_first(self):
+        data = os.urandom(2 * 1024 * 1024)
+        (self.root / 'file.bin').write_bytes(data)
+        remote, target = self.connect(), io.BytesIO()
+        remote.each(remote.stat, ['/file.bin'])
+        with patch.object(session_module.fast.FastSFTP, 'connect', side_effect=ConnectionError('too many')):
+            remote.download('/file.bin', target, len(data))
+        self.assertEqual((target.getvalue() == data, remote.engine), (True, 'AsyncSSH'))
+
+    @proves('NFR-07')
+    def test_a_file_that_queues_behind_a_large_one_is_not_taken_for_stalled(self):
+        sizes = {'/large/slow.bin': 200 * 32768, '/later/slow.bin': 32768}
+        for name, size in sizes.items():
+            (self.root / name[1:]).parent.mkdir()
+            (self.root / name[1:]).write_bytes(bytes(size))
+        queued = threading.Event()
+
+        def download(name):
+            if name.startswith('/later'):
+                queued.wait(10)
+            remote.download(name, io.BytesIO(), sizes[name], progress=lambda _count: queued.set())
+        with (patch.object(PacedFiles, 'PAUSE', .016), patch.object(session_module, 'LARGE', 2 ** 30),
+              patch.object(session_module.fast.FastSFTP.wait, '__defaults__', (2.,))):  # the large one takes 3.2 s
+            remote = self.connect()
+            remote.each(download, list(sizes))
+
     @proves('NFR-09')
     def test_without_the_fast_engine_the_standard_one_is_used_and_named(self):
         (self.root / 'file.bin').write_bytes(b'x' * 1000)
@@ -260,27 +284,60 @@ class SshTests(unittest.TestCase):
                     with self.assertRaisesRegex(TimeoutError, 'stalled: no data received'):
                         remote.download('/stalled.bin', io.BytesIO(), size)
 
-    @proves('BAK-03')
-    def test_the_archive_is_private_and_errors_are_reported(self):
-        (self.root / 'programs').mkdir()
-        remote = self.connect()
-        self.assertEqual(remote.make_archive(['/programs'], '/tmp/ur-backup-1'), [])
-        self.assertEqual((self.root / 'tmp/ur-backup-1').stat().st_mode & 0o777, 0o700)
-        remote.remove_archive('/tmp/ur-backup-1/backup.tar')
-        self.assertEqual(list((self.root / 'tmp').iterdir()), [])
-        with self.assertRaisesRegex(OSError, 'Permission denied'):
-            remote.make_archive(['/missing'], '/tmp/ur-backup-2')
+    @proves('BAK-01', 'BAK-04', 'NFR-01')
+    def test_a_backup_over_a_real_connection_with_both_engines(self):
+        contents = {'programs/a.urp': b'program', 'programs/deep/er/b.script': os.urandom(300_000),
+                    'apps/empty.txt': b'', 'root/log_history.txt': b'row\n' * 9000,
+                    **{f'root/flightreports/recording{n}.zip': os.urandom(9000) for n in range(40)},
+                    **{f'programs/many/{n}.txt': str(n).encode() for n in range(60)}}
+        for name, data in contents.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(data)
+        before = sorted(self.root.rglob('*'))
+        for use_fast in (True, False):
+            with self.subTest(use_fast=use_fast), temporary_services(self.robot_files(use_fast=use_fast)) as services:
+                with patch.object(SshRobotFiles, 'reachable', return_value=True):
+                    outcome = back_up(services.robot_files, services.archives, Credentials('127.0.0.1', 'root', PASSWORD),
+                                      DirectJob({'host_key': True}), contents=('programs', 'apps', 'logs', 'flights'),
+                                      paths=RobotPaths(LOG_PATH, FLIGHT_FOLDER))
+                self.assertTrue(outcome.complete, outcome)
+                path, = services.archives.folder.iterdir()
+                with tarfile.open(path) as archive:
+                    self.assertEqual({info.name[1:]: archive.extractfile(info).read() for info in archive if info.isreg()},
+                                     contents)
+        self.assertEqual(sorted(self.root.rglob('*')), before)
 
-    @proves('BAK-03')
-    def test_a_file_that_grows_while_it_is_archived_is_no_error_but_a_lost_one_is(self):
-        for name in ('growing.txt', 'lost.txt'):
-            (self.root / name).write_bytes(b'log')
+    @proves('BAK-06')
+    def test_an_address_is_probed_before_logging_in(self):
+        with patch.object(paramiko.config, 'SSH_PORT', self.port):
+            self.assertTrue(SshRobotFiles.reachable('127.0.0.1'))
+        with socket.create_server(('127.0.0.1', 0)) as unused:
+            port = unused.getsockname()[1]
+        with patch.object(paramiko.config, 'SSH_PORT', port):
+            self.assertFalse(SshRobotFiles.reachable('127.0.0.1'))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows lets only administrators make links')
+    def test_links_are_seen_and_can_be_read(self):
+        (self.root / 'programs').mkdir()
+        (self.root / 'latest').symlink_to(self.root / 'programs')
         remote = self.connect()
-        self.assertEqual(remote.make_archive(['/growing.txt'], '/tmp/ur-backup-1'), ['/growing.txt'])
-        with self.assertRaisesRegex(OSError, 'File removed before we read it'):
-            remote.make_archive(['/growing.txt', '/lost.txt'], '/tmp/ur-backup-2')
+        self.assertTrue(stat.S_ISLNK(remote.lstat('/latest').st_mode))
+        self.assertTrue(stat.S_ISDIR(remote.stat('/latest').st_mode))
+        self.assertEqual(remote.readlink('/latest'), '/programs')
 
     def test_missing_files_look_missing_with_both_engines(self):
         for use_fast in (True, False):
+            remote = self.connect(use_fast=use_fast)
             with self.assertRaises(FileNotFoundError):
-                self.connect(use_fast=use_fast).stat('/nothing')
+                remote.stat('/nothing')
+            with self.assertRaises(FileNotFoundError):
+                remote.download('/nothing', io.BytesIO(), 10)
+
+    @proves('NFR-07')
+    def test_a_connection_that_drops_while_a_file_is_opened_is_tried_again(self):
+        remote = self.connect()
+        remote.each(remote.stat, ['/tmp'])
+        self.stop_server()
+        with self.assertRaises(Exception) as dropped:
+            remote.download('/file.bin', io.BytesIO(), 10)
+        self.assertTrue(SshRobotFiles.transient(dropped.exception), repr(dropped.exception))

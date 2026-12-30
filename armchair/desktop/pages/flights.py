@@ -1,11 +1,12 @@
-"""Browse, chart, replay and report recordings."""
+"""Browse, chart, replay and report the recordings of the active project."""
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from armchair.application.flights import project_recordings
 from armchair.desktop.charts.flight_panel import FlightChartPanel
+from armchair.desktop.charts.recording_list import RecordingList
 from armchair.desktop.charts.script_panel import ScriptPanel
-from armchair.desktop.kit.flight_folder import choose_flight_folder
 from armchair.desktop.kit.page import Page
 from armchair.desktop.kit.theme import status_color
 from armchair.desktop.kit.widgets import observe
@@ -15,9 +16,9 @@ from armchair.domain.playback import script_line_at
 from armchair.domain.recording_stats import protective_stops
 from armchair.domain.recording_text import headline, nearest_sample
 
-EMPTY = 'No flight recordings in this project yet. Download or record one, or choose Folder… to open another folder.'
+EMPTY = 'No flight recordings in this project yet. Back up a robot, retrieve its reports or record one; Open… reads any file.'
+NARROW = 1360             # below this width the list leaves its place to the charts, until the user asks for it
 COMPARISON_HEIGHT = 120  # pixels that the joint choices and their legend take from the charts
-UNREADABLE = 'Could not read this folder · Choose another folder or reload.'
 
 
 class FlightsPage(Page):
@@ -26,8 +27,8 @@ class FlightsPage(Page):
 
     def __init__(self, parent, services):
         super().__init__(parent, services)
-        self.playback, self.library = services.playback, services.flights
-        self.paths = []
+        self.playback = services.playback
+        self._list_choice = None               # True or False once the user showed or hid the list
         self._scan = self._load = None         # running background jobs; a newer one replaces them
         self._new_report = self._moved = True  # what the next tick must bring on screen
         self.columnconfigure(0, weight=1)
@@ -40,8 +41,7 @@ class FlightsPage(Page):
         note.grid(row=4, column=0, sticky='ew')
         self.status.trace_add('write', lambda *_: note.configure(foreground=status_color(self.status.get())))
         self.bind('<Configure>', lambda event: self._resized(event, note), add='+')
-        observe(self, self.library.changed, self._folder_changed)
-        observe(self, self.library.added, self.scan)
+        observe(self, services.archives.changed, self.scan)
         observe(self, self.playback.loaded, self._report_changed)
         observe(self, self.playback.moved, self._playhead_moved)
         self.summary('No recording loaded')
@@ -55,101 +55,90 @@ class FlightsPage(Page):
         ttk.Button(bar, text='Full-size playback', command=self.open_simulator).pack(side='right', padx=(0, 8))
         self.export_button = ttk.Button(bar, style='Accent.TButton', command=self.export_or_cancel)
         self.export_button.pack(side='right', padx=(20, 8))
-        for text, command in (('Reload', self.scan),
-                              ('Folder…', lambda: self.attempt(lambda: choose_flight_folder(self))),
-                              ('Open…', self.open_file)):
+        for text, command in (('Reload', self.scan), ('Open…', self.open_file)):
             ttk.Button(bar, text=text, command=command).pack(side='right', padx=(8, 0))
         files = ttk.Frame(self, style='Panel.TFrame', padding=(20, 0, 20, 10))
         files.grid(row=1, column=0, sticky='ew')
-        self.choice = ttk.Combobox(files, state='readonly', width=36)
-        self.choice.pack(side='left')
-        self.choice.bind('<<ComboboxSelected>>', lambda _event: self._chosen())
+        self.list_button = ttk.Button(files, text='Hide list', command=self.toggle_list)
+        self.list_button.pack(side='left')
         self.headline = tk.StringVar(value='Open a flight recording to inspect measured robot motion.')
         ttk.Label(files, textvariable=self.headline, style='Panel.TLabel').pack(side='left', padx=12)
-        self.folder_note = tk.StringVar()
-        ttk.Label(files, textvariable=self.folder_note, style='Muted.Panel.TLabel').pack(side='right')
+        self.file_note = tk.StringVar()
+        ttk.Label(files, textvariable=self.file_note, style='Muted.Panel.TLabel').pack(side='right')
 
     def _build_body(self):
         body = ttk.Frame(self, padding=(12, 10))
         body.grid(row=2, column=0, sticky='nsew')
-        body.columnconfigure(0, weight=3, uniform='body')
-        body.columnconfigure(1, weight=7, uniform='body')
+        body.columnconfigure(1, weight=3, uniform='body')
+        body.columnconfigure(2, weight=7, uniform='body')
         body.rowconfigure(0, weight=1)
+        self.list = RecordingList(body, self.open_recording)
+        self.list.grid(row=0, column=0, rowspan=2, sticky='nsew', padx=(0, 10))
         self.recording = RecordingPanel(body, self.services)
-        self.recording.grid(row=0, column=0, rowspan=2, sticky='nsew', padx=(0, 10))
+        self.recording.grid(row=0, column=1, rowspan=2, sticky='nsew', padx=(0, 10))
         self.charts = FlightChartPanel(body, self.playback, changed=self._playhead_moved)
-        self.charts.grid(row=0, column=1, sticky='nsew')
+        self.charts.grid(row=0, column=2, sticky='nsew')
         self.script = ScriptPanel(body)
-        self.script.grid(row=1, column=1, sticky='ew', pady=(6, 0))
+        self.script.grid(row=1, column=2, sticky='ew', pady=(6, 0))
 
     def _resized(self, event, note):
         if event.widget is self:
             note.configure(wraplength=max(600, event.width - 40))
             self._share_height()
+            if self._list_choice is None:
+                self._show_list(event.width >= NARROW)
 
     def _share_height(self):
         self.script.fit(self.winfo_height() - (COMPARISON_HEIGHT if self.charts.comparing else 0))
 
-    # The folder --------------------------------------------------------------------------
+    # The project's recordings --------------------------------------------------------------
     def shown(self, path=None):
         if path is not None:
             self.open_recording(path)
 
+    def toggle_list(self):
+        self._list_choice = not self.list.winfo_manager()
+        self._show_list(self._list_choice)
+
+    def _show_list(self, show):
+        (self.list.grid if show else self.list.grid_remove)()
+        self.list_button.configure(text='Hide list' if show else 'Show list')
+
     def scan(self):
-        """List the folder's recordings again."""
+        """List the project's recordings again."""
         if self._scan is not None:
             self._scan.cancel()
-        self.folder_note.set(f'{self.library.folder} · Loading reports in this folder…')
-        self._scan = self.services.jobs.start('Recording list', lambda job: self.library.recordings(job.check),
-                                              background=True, done=self._listed, failed=self._not_listed)
+        services = self.services
+        folder, adapters = services.workspace.path('flights'), services.adapters
+        self._scan = services.jobs.start('Recording list', lambda job: project_recordings(
+            services.archives, folder, adapters.discover_recordings, adapters.recorded_program, job.check),
+                                         background=True, done=self._listed, failed=self._not_listed)
 
-    def _listed(self, paths):
+    def _listed(self, recordings):
         self._scan = None
-        self.paths = [Path(path).resolve() for path in paths]
-        count = len(self.paths)
-        self.folder_note.set(f'{self.library.folder} · {count} {"report" if count == 1 else "reports"} in this folder')
-        self._show_choices()
+        self.list.fill(recordings)
         if self.playback.report is None and self._load is None:
-            if self.paths:
-                self.open_recording(self.paths[0])
+            if recordings:
+                self.open_recording(recordings[0].path)
             else:
                 self._explain(EMPTY)
 
     def _not_listed(self, message):
         self._scan = None
-        self.folder_note.set(UNREADABLE)
         self.status.set(f'Could not find recordings: {message}')
 
-    def _folder_changed(self):
-        """Another folder or project: nothing of the previous one stays selected."""
+    def project_changed(self):
+        """Nothing of the previous project stays open."""
         self._stop_loading()
-        self.paths = []
+        self.list.fill([])
         self.playback.load(None)
-        self._explain('Loading reports in the selected folder…')
+        self._explain('Loading the reports of this project…')
         self.scan()
 
-    def _show_choices(self):
-        """Offer the folder's recordings and the open one, which may come from elsewhere."""
-        report = self.playback.report
-        if report is not None and report.path not in self.paths:
-            self.paths.append(report.path)
-        names = [path.name for path in self.paths]
-        self.choice.configure(values=[f'{path.name} · {path.parent}' if names.count(path.name) > 1 else path.name
-                                      for path in self.paths])
-        if self._load is None:
-            self.choice.set('')
-            if report is not None:
-                self.choice.current(self.paths.index(report.path))
-
     # Opening a recording -----------------------------------------------------------------
-    def _chosen(self):
-        self.choice.selection_clear()
-        self.open_recording(self.paths[self.choice.current()])
-
     def open_file(self):
-        folder = self.library.folder
-        start = str(folder) if folder.is_dir() else self.services.workspace.dialog_start('flights')
-        name = filedialog.askopenfilename(parent=self, title='Open flight recording', initialdir=start,
+        name = filedialog.askopenfilename(parent=self, title='Open flight recording',
+                                          initialdir=self.services.workspace.dialog_start('flights'),
                                           filetypes=[('Flight recordings', '*.zip *.csv'), ('All files', '*.*')])
         if name:
             self.open_recording(name)
@@ -159,7 +148,7 @@ class FlightsPage(Page):
         self._stop_loading()
         path = Path(path)
         self.playback.pause()
-        self.choice.set(path.name)
+        self.list.select(path)
         self._explain(f'Loading {path.name}…')
         self._load = self.services.jobs.start('Recording load', lambda job: self.services.adapters.load_recording(path),
                                               background=True, done=self._loaded, failed=self._not_loaded)
@@ -176,7 +165,7 @@ class FlightsPage(Page):
 
     def _not_loaded(self, message):
         self._load = None
-        self._show_choices()
+        self.list.select(self.playback.report.path if self.playback.report else None)
         self._sync()
         kept = ' · Previous flight retained.' if self.playback.report else ''
         self._explain(f'Could not load recording: {message}{kept}')
@@ -191,14 +180,15 @@ class FlightsPage(Page):
         """Another recording is loaded, here or by the simulator."""
         self._new_report = True
         report = self.playback.report
-        self._show_choices()
+        self.list.select(report.path if report else None)
+        self.file_note.set(report.name if report else '')
         if report is not None:
             stops = len(protective_stops(report))
             text = (f'{stops} recorded protective stop{"" if stops == 1 else "s"} · choose it under Recorded events to '
                     'jump there.' if stops else 'No protective stop in this recording.')
             notes = ' See Recording details for source notes.' if report.warnings else ''
             self.status.set(f'Ready · {text}{notes}')
-        self.headline.set(headline(report) if report else 'Choose a flight report from this folder.')
+        self.headline.set(headline(report) if report else 'Choose a flight report from the list.')
         self.summary(f'{report.name} · {report.duration:.1f} s' if report else 'No recording loaded')
         self._sync()
 

@@ -5,6 +5,7 @@ from tkinter import ttk
 
 from armchair import APP_NAME
 from armchair.desktop.kit import dialogs, theme
+from armchair.desktop.robot_panel import RobotPanel
 
 TICK_MS = 33
 WARM_UP_MS = 1000
@@ -51,6 +52,7 @@ class Shell(ttk.Frame):
         self._help = None
         self._hosts, self._tabs, self._last_tab = {}, {}, {}
         services.navigate, services.ask, services.show_help = self.show, self.answer, self.show_help
+        services.choose_robot = self.choose_robot
         services.link.ask = self.answer
         self.pack(fill='both', expand=True)
         self.columnconfigure(0, weight=1)
@@ -58,6 +60,7 @@ class Shell(ttk.Frame):
         self._build_navigation()
         self._content = ttk.Frame(self)
         self._content.grid(row=1, column=0, sticky='nsew')
+        self.robot_panel = RobotPanel(self._content, services)
         self._build_footer()
         self._build_hosts()
         self._bind_shortcuts()
@@ -81,8 +84,7 @@ class Shell(ttk.Frame):
                                                  command=lambda label=label: self.show(self._last_tab[label]))
                 self.buttons[label].pack(side='left')
         ttk.Button(bar, text='Help', style='Nav.TButton', command=self.show_help).pack(side='left')
-        self.connection_button = ttk.Button(bar, text='Connect robot',
-                                            command=lambda: self.show('simulator', connection=True))
+        self.connection_button = ttk.Button(bar, text='Connect robot', command=lambda: self.robot_panel.toggle())
         self.connection_button.pack(side='right', pady=7)
         ttk.Separator(self).grid(row=0, column=0, sticky='sew')
 
@@ -153,6 +155,7 @@ class Shell(ttk.Frame):
         for key, button in self.buttons.items():
             button.configure(style='NavActive.TButton' if key == label else 'Nav.TButton')
         page.shown(**request)
+        self.robot_panel.lift()  # pages are built above it
         return page
 
     def _tab_chosen(self, label):
@@ -166,6 +169,9 @@ class Shell(ttk.Frame):
         if self._help is None or not self._help.winfo_exists():
             self._help = HelpWindow(self.root)
         self._help.show_topic(topic)
+
+    def choose_robot(self, message=''):
+        self.robot_panel.open(message)
 
     # State ---------------------------------------------------------------------------
     def answer(self, question):
@@ -195,12 +201,13 @@ class Shell(ttk.Frame):
         link = self.services.link
         text = STATES[link.state]
         if link.settings is not None:
-            text += f' · {link.settings.model} · {link.settings.ip}'
+            text = (f'Not connected · Downloads from {link.settings.ip}' if link.state == 'offline' else
+                    f'{text} · {link.settings.model} · {link.settings.ip}')
         working = ' · '.join(self.services.work_in_progress())
         for label, value in ((self.connection_label, text), (self.work_label, working)):
             if label.cget('text') != value:
                 label.configure(text=value)
-        self.connection_button.configure(text='Connection' if link.active else 'Connect robot')
+        self.connection_button.configure(text=f'Robot {link.settings.ip}' if link.settings else 'Connect robot')
         self._indicator.itemconfigure(self._dot, fill=getattr(theme, DOTS.get(link.state, 'WARNING')))
 
     def _project_changed(self):

@@ -90,17 +90,45 @@ class RobotLinkTests(unittest.TestCase):
         self.assertEqual((services.link.settings.model, services.link.model_was), ('UR12e', ''))
 
     @proves('CON-06', 'CON-07', 'CON-08')
-    def test_pages_get_the_connected_identity_or_the_typed_one(self):
-        services = self.services([FakeClient([sample()]), FakeClient([sample()])])
+    def test_pages_get_the_chosen_robot_connected_or_not(self):
+        services = self.services([FakeClient([sample()])])
         link = services.link
-        self.assertEqual(link.credentials('192.0.2.9', '', 'typed').ip, '192.0.2.9')
-        link.connect(make_settings('192.0.2.5', password=PASSWORD))
-        self.assertEqual(link.credentials('192.0.2.9', 'me', 'typed').password, PASSWORD)
-        self.assertEqual(link.credentials('192.0.2.9').ip, '192.0.2.5')
-        link.disconnect()
+        with self.assertRaisesRegex(Refused, 'Choose a robot'):
+            link.credentials()
+        link.choose(make_settings('192.0.2.5', username='me', password=PASSWORD))
+        self.assertEqual((link.credentials().ip, link.credentials().username), ('192.0.2.5', 'me'))
+        self.assertEqual((link.state, link.active), ('offline', False))
+        self.assertEqual(services.preferences.addresses, ('192.0.2.5',))
+        link.connect(make_settings('192.0.2.6'))
+        with self.assertRaisesRegex(Refused, 'Enter the SSH password'):
+            link.credentials()
+        self.assertEqual(link.known['192.0.2.5'].password, PASSWORD)
+
+    @proves('CON-07', 'CON-15')
+    def test_adding_the_password_does_not_interrupt_live_data(self):
+        services = self.services([FakeClient([sample(model='UR10e')])],
+                                 FakeRemote({'/programs/default.installation': INSTALLATION}))
+        link = services.link
         link.connect(make_settings('192.0.2.5'))
-        with self.assertRaisesRegex(Refused, 'reconnect to download'):
-            link.credentials('192.0.2.9', 'me', 'typed')
+        settle(services, lambda: link.sample is not None)
+        recording, job = services.capture.start_recording(), link._job
+        link.connect(make_settings('192.0.2.5', password=PASSWORD, model='UR15'))
+        self.assertTrue(settle(services, lambda: link.installation is not None), link.installation_note)
+        self.assertTrue(recording.active and link._job is job)
+        self.assertEqual((link.credentials().password, link.settings.model), (PASSWORD, 'UR10e'))
+
+    @proves('CON-15')
+    def test_changing_robot_ends_the_old_stream(self):
+        first, second = FakeClient([sample()]), FakeClient([sample()])
+        services = self.services([first, second])
+        services.link.connect(make_settings('192.0.2.5'))
+        settle(services, lambda: services.link.sample is not None)
+        recording = services.capture.start_recording()
+        services.link.connect(make_settings('192.0.2.6'))
+        self.assertTrue(settle(services, lambda: services.link.state == 'live' and services.link.sample is not None))
+        self.assertEqual((first.closed, second.closed, services.link.settings.ip), (True, False, '192.0.2.6'))
+        self.assertFalse(recording.active)
+        self.assertIs(services.capture.recording, recording)
 
     @proves('CON-09', 'MON-08')
     def test_disconnecting_keeps_the_pose_and_the_recording(self):

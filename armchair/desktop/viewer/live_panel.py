@@ -9,7 +9,7 @@ from armchair.desktop.viewer.robot_view import RobotView
 from armchair.domain.robots import JOINTS
 from armchair.domain.telemetry import RUNTIME_STATES, enum_text, script_line_text
 
-STREAM_STATES = {'live': 'Live joint geometry', 'connecting': 'Waiting for live joints',
+STREAM_STATES = {'offline': 'No live connection', 'live': 'Live joint geometry', 'connecting': 'Waiting for live joints',
                  'disconnected': 'Disconnected · Last received pose', 'reconnecting': 'Slow link · Last received pose',
                  'slow': 'Slow link · Last received pose'}
 
@@ -55,8 +55,8 @@ class LivePanel(ttk.Frame):
         ttk.Label(self.offline, text='No live robot connection', style='Title.TLabel').pack(pady=(24, 12))
         ttk.Label(self.offline, text='Connect to view live motion, or switch back to Flight report.',
                   style='Muted.TLabel').pack(pady=(0, 16))
-        ttk.Button(self.offline, text='Connection setup',
-                   command=lambda: self.services.navigate('simulator', connection=True)).pack()
+        ttk.Button(self.offline, text='Connect robot…', style='Accent.TButton',
+                   command=lambda: self.services.choose_robot()).pack()
 
     def _build_program_line(self):
         bar = ttk.Frame(self.body, padding=(12, 8), style='Toolbar.TFrame')

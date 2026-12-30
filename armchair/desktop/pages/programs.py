@@ -5,7 +5,7 @@ from tkinter import filedialog, ttk
 
 from armchair.application.programs import pull_programs
 from armchair.desktop.kit.page import Page
-from armchair.desktop.kit.widgets import ConnectionForm
+from armchair.desktop.kit.widgets import RobotLine
 from armchair.desktop.program_panels import OptionsPanel, ReviewPanel
 from armchair.domain.program_checks import MANUAL, REVIEW
 from armchair.domain.program_findings import program_report
@@ -67,8 +67,8 @@ class ProgramsPage(Page):
         self.cancel_button = ttk.Button(actions, text='Cancel', command=self.cancel)
         self.cancel_button.pack(side='right', padx=8)
         ttk.Entry(actions, textvariable=self.folder, state='readonly').pack(side='left', fill='x', expand=True)
-        self.connection = ConnectionForm(area, self.services)
-        self.connection.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(0, 10))
+        self.robot = RobotLine(area, self.services)
+        self.robot.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(0, 10))
         ttk.Label(area, text='Program (URP)').grid(row=2, column=0, padx=(0, 10))
         self.programs = ttk.Combobox(area, state='readonly')
         self.programs.grid(row=2, column=1, sticky='ew')
@@ -108,7 +108,7 @@ class ProgramsPage(Page):
             button.configure(state='disabled' if busy else 'normal')
         for choice in (self.source_choice, self.programs):
             choice.configure(state='disabled' if busy else 'readonly')
-        self.connection.set_enabled(not busy)
+        self.robot.set_enabled(not busy)
         self.options.set_enabled(not busy)
         self.run_button.configure(state='normal' if self.selected is not None and not busy else 'disabled')
         self.export_button.configure(state='normal' if self.review and not busy else 'disabled')
@@ -134,11 +134,11 @@ class ProgramsPage(Page):
         self._set_programs([], 'No program selected')
         self.folder.set('No folder selected')
         if self.source.get() == ROBOT:
-            self.connection.grid()
+            self.robot.grid()
             self.load_button.configure(text='Pull programs…')
             self.status.set('Pull /programs from the robot, then choose a URP. A local copy is kept for later review.')
         else:
-            self.connection.grid_remove()
+            self.robot.grid_remove()
             self.load_button.configure(text='Choose folder…')
             self.status.set('Choose the folder containing your URP, script and installation files.')
 
@@ -211,16 +211,11 @@ class ProgramsPage(Page):
     def pull(self):
         if self.job is not None:
             return
-        credentials = self.attempt(self.connection.credentials)
+        credentials = self.attempt(self.robot.credentials)
         if credentials is None:
             return
         workspace = self.services.workspace
-        if self.services.link.active:
-            folder = workspace.robot_path('programs', credentials.ip)
-        else:
-            folder = filedialog.askdirectory(parent=self, title='Choose where to save the robot programs folder',
-                                             mustexist=True, initialdir=workspace.dialog_start('programs', saving=True))
-        folder = self.attempt(lambda: workspace.prepare(folder)) if folder else None
+        folder = self.attempt(lambda: workspace.prepare(workspace.robot_path('programs', credentials.ip)))
         if folder is None:
             return
         self._set_programs([], 'No program selected')

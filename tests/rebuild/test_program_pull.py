@@ -1,7 +1,5 @@
-from pathlib import Path, PurePosixPath
-import stat
+from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -18,25 +16,13 @@ FILES = {'app/demo.urp': b'<URProgram lastSavedIn="5.24" installation="../defaul
          'default.installation': b'<Installation/>', 'ignored.txt': b'not program source'}
 
 
-class LinkingRemote(FakeRemote):
-    """A robot with symbolic links: ``links`` holds their paths."""
-    links = ()
-
-    def listdir(self, path):
-        yield from super().listdir(path)
-        for link in self.links:
-            if str(PurePosixPath(link).parent) == path:
-                yield SimpleNamespace(filename=PurePosixPath(link).name, st_mode=stat.S_IFLNK | 0o777, st_size=0,
-                                      st_mtime=0)
-
-
 class ProgramPullTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.job = DirectJob()
 
     def remote(self, files=FILES, root='/programs'):
-        return LinkingRemote({f'{root}/{name}': data for name, data in files.items()})
+        return FakeRemote({f'{root}/{name}': data for name, data in files.items()})
 
     def pull(self, remote):
         return pull_programs(FakeRobotFiles(remote), ROBOT, self.job, self.folder)
@@ -49,7 +35,7 @@ class ProgramPullTests(unittest.TestCase):
     @proves('PRG-02')
     def test_only_program_files_are_downloaded_in_their_folders(self):
         remote = self.remote()
-        remote.links = ('/programs/link.script', '/programs/elsewhere')
+        remote.links = {'/programs/link.script': '/x', '/programs/elsewhere': '/y'}
         snapshot = self.pull(remote)
         self.assertRegex(snapshot.name, r'^robot-programs-192\.0\.2\.5-')
         self.assertEqual({path.relative_to(snapshot).as_posix() for path in snapshot.rglob('*') if path.is_file()},
@@ -60,7 +46,6 @@ class ProgramPullTests(unittest.TestCase):
         self.assertTrue(any('Skipped 2 symbolic links' in text for text in self.job.statuses))
         self.assertRegex(self.job.statuses[-1], r'2/3 files · 0\.00/0\.00 MiB · default\.installation · fake')
         self.assertFalse(remote.open)
-        self.assertEqual(remote.archives, [])
 
     @proves('PRG-02')
     def test_program_is_used_only_without_programs(self):
@@ -135,7 +120,7 @@ class ProgramPullTests(unittest.TestCase):
 
     @proves('PRG-02')
     def test_progress_adds_up_when_files_arrive_side_by_side(self):
-        class SideBySide(LinkingRemote):
+        class SideBySide(FakeRemote):
             """Reports every file halfway before any of them is finished."""
 
             def download(self, path, stream, size, *, progress, **options):

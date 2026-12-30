@@ -147,7 +147,3 @@ def showinfo(title=None, message=None, **options):
 
 def showwarning(title=None, message=None, **options):
     return _show(title, message, kind='warning', **options)
-
-
-def showerror(title=None, message=None, **options):
-    return _show(title, message, kind='error', **options)

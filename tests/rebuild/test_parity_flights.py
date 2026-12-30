@@ -3,24 +3,25 @@ import dataclasses
 import json
 from pathlib import Path
 import re
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
 from matplotlib.figure import Figure
 import numpy as np
 
-from armchair.adapters.files import atomic_file
 from armchair.adapters.pdf.flight import export_flight_pdf
-from armchair.adapters.recordings import discover_recordings, load_recording, validate_recording
-from armchair.application.flights import FlightRetrieval, discover_library
-from armchair.application.ports import FLIGHT_FOLDER, Credentials
+from armchair.adapters.recordings import discover_recordings, load_recording, recorded_program, validate_recording
+from armchair.application.flights import FlightRetrieval, project_recordings
+from armchair.application.ports import FLIGHT_FOLDER, LOG_PATH, Credentials
+from armchair.application.robot_pull import RobotPaths
 from armchair.desktop.charts.flight import FlightCharts
 from armchair.domain import recording_stats
 from armchair.domain.playback import sample_at, script_line_at
 from motionstudio.core.playback import sample_at as old_sample_at
 from motionstudio.flight import charts as old_charts, data as old_data, pdf as old_pdf
 from motionstudio.flight import stats as old_stats, transfer as old_transfer
-from tests.rebuild.fakes import DirectJob, FakeRemote, FakeRobotFiles
+from tests.rebuild.fakes import DirectJob, FakeRemote, FakeRobotFiles, temporary_services
 from tests.rebuild.recordings import SUPPLIED, recording_zip
 from tests.spec import proves
 from tests.test_flight_transfer import Remote
@@ -137,20 +138,13 @@ class RetrievalParityTests(unittest.TestCase):
         for name, data in files.items():
             remote.write(f'{FLIGHT_FOLDER}/{name}', data, mtime=old_remote.mtime)
 
-        def retrieve(library):
-            retrieval = FlightRetrieval(FakeRobotFiles(remote), Credentials('192.0.2.1', 'root', 'secret'), library,
-                                        prepare=lambda path: path.mkdir(exist_ok=True), validate=validate_recording,
-                                        atomic_file=atomic_file)
+        with temporary_services(FakeRobotFiles(remote)) as services:
+            library = services.workspace.prepare(services.workspace.path('flights'))
+            shutil.copytree(folder / 'old', library, dirs_exist_ok=True)
+            retrieval = FlightRetrieval(services.robot_files, services.archives, Credentials('192.0.2.1', 'root', 'secret'),
+                                        paths=RobotPaths(LOG_PATH, FLIGHT_FOLDER), validate=validate_recording)
             retrieval.refresh(DirectJob())
-            retrieval.download(DirectJob())
-            return retrieval
-
-        def content(library):
-            return {str(path.relative_to(library)): path.read_bytes() for path in library.rglob('*') if path.is_file()}
-        self.assertTrue(all(entry.downloaded for entry in retrieve(folder / 'old').entries))
-        self.assertEqual(remote.downloads, [])  # the old app's library needs nothing
-        self.assertEqual(retrieve(folder / 'new').completed, 2)
-        self.assertEqual(len(content(folder / 'new')), 3)
-        self.assertEqual(content(folder / 'new'), content(folder / 'old'))
-        self.assertEqual([path.name for path in discover_library(folder / 'new')],
-                         [path.name for path in old_transfer.discover_library(folder / 'new')])
+            self.assertTrue(all(entry.saved for entry in retrieval.entries))
+            self.assertEqual({recording.path for recording in project_recordings(
+                services.archives, library, discover_recordings, recorded_program)},
+                             set(old_transfer.discover_library(library)))

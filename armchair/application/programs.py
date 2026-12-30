@@ -8,7 +8,7 @@ import threading
 import time
 
 from armchair.application.ports import MIB
-from armchair.application.transfer_progress import REPORT_SECONDS
+from armchair.application.robot_pull import REPORT_SECONDS
 from armchair.domain.program_sources import MAX_SOURCE_BYTES, SOURCE_SUFFIXES
 
 ROOTS = ('/programs', '/program')

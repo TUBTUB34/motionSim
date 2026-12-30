@@ -228,6 +228,7 @@ def _build_theme(root, style):
     style.configure('Hero.TLabel', font=font(TYPE_SIZE['hero'], 'bold'), foreground=INK)
     style.configure('Muted.TLabel', foreground=MUTED)
     style.configure('Hint.TLabel', background=FIELD, foreground=MUTED)
+    style.map('Hint.TLabel', foreground=[('disabled', DISABLED)], background=[('disabled', PANEL)])  # as its TEntry
     style.configure('Section.TLabel', font=font(TYPE_SIZE['section'], 'bold'), foreground=MUTED)
     for base, color, size in (('', INK, 10), ('Muted.', MUTED, 10), ('Title.', INK, 17), ('Section.', MUTED, 9)):
         for name in {f'{base}Panel.TLabel', f'Panel.{base}TLabel'}:

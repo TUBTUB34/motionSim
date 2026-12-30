@@ -53,6 +53,14 @@ class RecordingFileTests(unittest.TestCase):
         self.assertFalse(report.timestamps.flags.writeable)
 
     @proves('FLT-09')
+    def test_newer_controllers_name_the_arm_in_the_file_name(self):
+        ur30 = 'robot_type = 8 # UR30\na = [0.0, -0.637, -0.5037, 0.0, 0.0, 0.0]\nd = [0.2363, 0.0, 0.0, 0.201, 0.1593, 0.1543]\n'
+        name = 'files/urcontrol/urcontrol.conf'
+        self.assertEqual(self.mounted('ur30.zip', **{f'{name}.UR30': ur30}).model, 'UR30')
+        several = self.mounted('several.zip', **{f'{name}.UR30': ur30, f'{name}.UR20': ur30})
+        self.assertIsNone(several.model, 'which arm it was is unknown')
+
+    @proves('FLT-09')
     def test_unknown_dimensions_are_not_guessed(self):
         report = self.mounted('unknown.zip', **{
             'files/urcontrol/urcontrol.conf': 'a = [0,-.6,-.5,0,0,0]\nd = [.1,0,0,.1,.1,.1]\n'})

@@ -38,12 +38,9 @@ The page only reads RTDE; it sends no commands, scripts or inputs.
 
 ## Saved IP addresses and appearance
 
-In **Simulator → Connection**, enter an address and choose **Save IP**. The editable
-IP dropdown shares your saved addresses with Logs, Backups, Program Checker and
-Robot Status. Valid connection and file-retrieval submissions also save the address
-automatically. IPv4 and IPv6 are supported; duplicates appear only once. The first
-saved address is shown when the app starts again. Choose **Forget** on the Connection
-screen to remove the selected address from the list; this does not disconnect a robot.
+A robot's address is saved when you connect to it, choose it or back it up, and is then offered in the robot
+panel and on the Backups page. IPv4 and IPv6 are supported; duplicates appear only once, and up to 50 are kept.
+**Settings → Saved robots** removes one, which does not disconnect the robot. Passwords are never saved.
 
 Open **Settings** to switch between dark and light appearance and to choose the text size. The choice is saved immediately and restored on restart. Open
 pages, charts, playback position and ongoing work remain available when you switch.
@@ -79,31 +76,20 @@ and [whole-app review and validation](docs/app-review-2026-11.md).
 
 ## Logs & graphs
 
-1. Run `python main.py` and click **Logs**. This is also available while
-   the simulator is connected; log analysis does not require an RTDE connection.
-2. With an active simulator connection, its IP and SSH credentials are reused
-   automatically. Otherwise enter the robot IP, SSH username (usually `root`)
-   and password in the Logs page.
-3. Check **Remote log file**. The suggested path is
-   `/root/log_history.txt`, matching the [UR service manual](https://www.universal-robots.com/manuals/EN/HTML/SW5_22/Content/prod-serv-man/E-series/serv-man-SD-data.htm);
+1. Click **Logs**. **Saved in this project** lists the logs that backups and earlier fetches left in the active
+   project; the newest opens by itself on the first visit. No robot is needed for this.
+2. For newer data, **Fetch newest log** downloads from the chosen robot (see [Connect](#connect)). SSH/SFTP access
+   must be enabled and reachable on port 22.
+3. **Remote log file** suggests `/root/log_history.txt`, matching the [UR service manual](https://www.universal-robots.com/manuals/EN/HTML/SW5_22/Content/prod-serv-man/E-series/serv-man-SD-data.htm);
    change it for your controller if necessary.
-   SSH/SFTP access must be enabled and reachable on port 22.
-4. Click **Fetch log & graph**. Choose whether to also save the downloaded logs
-   on your PC. If you choose yes, a save dialog lets you name the `.txt` file;
-   the matching `.bak` is saved beside it when available. Declining or cancelling
-   the save dialog still fetches and graphs the logs. The chosen folder is
-   remembered until you exit the application and is also used for robot backups.
-   Verify the displayed SSH host fingerprint.
-   The app retrieves both `log_history.bak` and `log_history.txt` from that folder,
-   reads the older backup first, and combines them into one timeline. Overlapping
+4. The app retrieves both `log_history.bak` and `log_history.txt`, adds them to the robot's backup file and
+   combines them into one timeline. Overlapping
    incidents are counted once while distinct robot sessions remain separate.
-   If the backup does not exist, the current log loads with a visible notice;
+   If the rotated log does not exist, the current log loads with a visible notice;
    other transfer failures retain the previous report.
-   The download is read-only. Credentials stay in memory; temporary downloads
-   are removed after parsing. If a different robot reuses an IP, a popup shows the
+   The download is read-only. Credentials stay in memory. If a different robot reuses an IP, a popup shows the
    old and new SSH fingerprints. Accepting replaces that IP's saved key after a
    successful reconnection; declining leaves it unchanged. Other hosts are kept.
-   A local save failure is reported without discarding the loaded graph.
    This uses the current user's `.ssh/known_hosts`: the Windows profile when run
    on Windows, or the Linux home directory when run in WSL. Those stores are separate.
 5. Choose joints, incident types, codes and optional `YYYY-MM-DD` dates. Switch
@@ -140,57 +126,30 @@ Cancellation closes the connection. No robot credentials are stored on disk.
 
 ## Robot backups
 
-Open **Backups** in the navigation bar for a combined robot-data archive.
-Enter a **Project name**, choose a local folder, keep **Full robot backup**
-selected and choose **Create backup**. Progress, activity and **Cancel** stay on
-this page; switching pages retains the transfer. Opening Backups never starts
-a robot operation. While the simulator has an active connection, Backups, Logs,
-Flight Reports and robot report downloads automatically use its SSH credentials.
-Their credential fields are hidden; offline credential entry is shown after
-disconnecting. Reconnecting updates the shared identity. If the simulator was
-connected without an SSH password, add it in **Simulator → Connection** and
-reconnect before downloading.
-This is a robot-data archive, not a restorable controller image or the official UR
-Support File. It omits system/calibration files; use the matching UR procedures for
-those workflows.
-The archive includes the available `/programs`, `/apps`, `/data/apps`,
-`/root/log_history.txt`, `/root/log_history.bak`, and `/root/flightreports` sources.
-An edited remote log path or flight-retrieval folder is used when configured.
-Missing files/folders are listed as skipped; access or archive errors still stop
-the job. It saves `ProjectName-YYYY-MM-DD.tar` using the UTC date at backup start,
-adding a unique
-suffix when that name already exists. Cancelling the folder chooser creates no
-robot archive. After the complete download is verified and flushed to disk, the
-app removes only its temporary TAR and directory from the robot.
+Open **Backups**, enter one or more robot IPs (commas or spaces between them, or **Add saved robot**), enter the SSH
+login and choose **Back up**. The login is used for every robot in the list; a robot that was already used in this
+session keeps its own. Up to three robots are backed up at a time, each with its own progress and result. An address
+where nothing answers is reported within seconds and does not stop the others. Opening the page never contacts a robot.
 
-For a smaller archive, choose **Selected items only** and tick any combination of
-**Programs** (`/programs`), **Apps** (`/apps` and `/data/apps`), **Logs** (the current log
-and its `.bak`) and **Flight reports** (the flight folder). At least one must be ticked.
-**Complete backup** includes all available sources. **Robot paths…** holds the remote log
-and flight-folder paths. Download progress shows a percentage.
-This works without loading logs or connecting the simulator. The app runs
-`tar -P -cf backup.tar` with the selected available directories, using a unique private temporary
-directory on the robot so an existing backup is not overwritten. The uncompressed
-archive includes absolute paths, as requested by `-P`.
-Missing directories are skipped and listed in the completion message. If neither
-directory exists, no archive is created. Permission and archive errors still fail
-the backup. The activity panel retains the full result for review and copying.
+This is a robot-data archive, not a restorable controller image or the official UR Support File. It omits
+system/calibration files; use the matching UR procedures for those workflows.
 
-The destination folder and project name are chosen before starting. Both partial
-and full backups use the project/date filename shown on the page. Characters
-unsupported in Windows filenames are replaced with dashes. Existing archives are preserved by adding a
-unique suffix to the new backup's name when needed. Download
-progress, speed and estimated remaining time appear in the status bar. The app checks the downloaded byte count,
-flushes the file to disk and replaces the chosen destination only after the
-complete download. It then removes its archive and temporary directory from the
-robot. Backups have no log-file size limit; both devices need space for the archive.
+Each robot has one TAR per backup day in the active project's `Backups` folder, `Project-IP-YYYY-MM-DD.tar` (UTC date):
 
-Cancelling the save dialog, an interrupted transfer or a local save failure keeps
-the robot archive and any existing PC backup. The status shows the remote path
-for manual recovery or cleanup; an archive interrupted during creation may be
-incomplete. If remote cleanup fails after saving, the status confirms the local
-save and identifies the remote location to check. SSH host verification is shared
-with log downloads, and credentials stay in memory.
+- It holds `/programs`, `/apps`, `/data/apps`, `/root/log_history.txt`, `/root/log_history.bak` and
+  `/root/flightreports`, with absolute paths as `tar -P` writes them. **Selected items only** takes any part of that,
+  and **Robot paths…** changes the log and flight folder. Sources the robot does not have are listed.
+- **Logs** and **Flight reports** read the same file. Logs or flight reports that are fetched before a backup start the
+  file; the backup completes it. A second backup on the same day drops programs and apps that were deleted on the
+  robot meanwhile, but keeps the older recordings.
+- A file that the project already holds with the same path, size and time, from the same robot, is not downloaded again.
+  A backup on a later day makes a new file, takes unchanged files from this computer and leaves the earlier one alone.
+- Robots are told apart by their SSH host key and serial number, also when they share an address.
+
+Files are downloaded one by one and packed on this computer; nothing is written to the robot. While a download runs,
+files that arrived whole are kept in a `.part` file beside the TAR. When the connection is lost for good or the job is
+cancelled, they are packed all the same and the backup is called incomplete. Even when the application is killed, the
+next download from that robot uses them. A log fetched again after it rotated replaces the earlier copy in that day's file.
 
 ## Build a standalone Windows executable
 
@@ -283,13 +242,13 @@ details** on the left; reading tabs, legend chips, **State band**, **Chart** and
 selectors, chart cards and the **Synchronized script** on the right. Stops are shaded,
 and their onset is boxed and labelled. ← → pan, + − zoom around the playhead, **Reset
 zoom** restores the recording and **Degrees** converts angles. **Target overlay** and
-**TCP trail** draw on the robot. **Folder…** lists the recording ZIPs and real-time CSVs in
-a directory, including verified downloads in its robot subfolders; **Reload** discovers
-new files. Select `assets/flightreports/` to browse the supplied recordings.
-Use **Open…** for another recording ZIP or a real-time CSV. The flight selector
-above the graphs switches all charts, metadata, script context and playback
-together. Failed loads retain the previous flight. Changing the working folder
-clears the previous recording and playback, and synchronizes the retrieval window.
+**TCP trail** draw on the robot. The list on the left holds the recordings of the active project only, newest first and
+grouped by day and robot, each with its time and program: those inside backups, live recordings and downloads of earlier
+versions. **Hide list** gives the charts more room; a small window starts without the list.
+Use **Open…** for any other recording ZIP or real-time CSV, such as those in `assets/flightreports/`. Choosing a
+recording switches all charts, metadata, script context and playback
+together. Failed loads retain the previous flight. Switching project
+clears the previous recording and playback.
 
 The workspace follows the supplied screenshots and the
 [UR Log Viewer flight-record workflow](https://www.universal-robots.com/articles/ur/robot-care-maintenance/ur-log-viewer-manual/):
@@ -347,7 +306,7 @@ simulator, Status, View options, the robot catalog, logs and filters, backups,
 flight playback, joint comparison, robot flight retrieval, exports, shortcuts
 and troubleshooting. Search matches both topic names and instructions; Escape
 closes the guide without closing the current workspace.
-**Ctrl+0** opens Home, **Ctrl+1** returns to the simulator/connection window, **Ctrl+2** opens logs,
+**Ctrl+0** opens Home, **Ctrl+1** opens the simulator, **Ctrl+2** opens logs,
 **Ctrl+3** opens flights, **Ctrl+4** opens Program Check, **Ctrl+5** opens Backups,
 **Ctrl+6** opens Checklist and **Ctrl+7** opens Live monitor; **F11** toggles full screen. Workspace shortcuts
 wait until any modal confirmation has closed. Dialogs offer **Copy details**;
@@ -360,43 +319,27 @@ Parsing and PDF generation run in background workers; recently loaded flights
 are cached. Limits are 256 MiB per telemetry file, 250,000 samples, 256 columns,
 and 4 MiB per context file, with visible errors instead of silent truncation.
 Recording ZIPs are user data and are not bundled into the Windows executable;
-select their folder with **Folder…** or use **Open…** for a single file.
+use **Open…** for a single file.
 
 ### Retrieve reports from a robot
 
-Open **Flight reports → Retrieve from robot**. The page uses the connected robot's address and SSH
-credentials; without a live connection, enter them there. Host-key verification is the same as for
-every other transfer. Credentials
-remain in memory. The default remote folder, `/root/flightreports`, is evidenced
+Open **Flight reports → Retrieve from robot**. The page names the chosen robot; **Change robot…** opens the robot panel.
+The default remote folder, `/root/flightreports`, is evidenced
 by the supplied recordings and UR's service documentation; it can be edited
 for a configured robot installation.
 
-Choose **Refresh reports** to list recording filenames, flight dates or modified
-times, sizes and local download status. Ctrl/Shift selects multiple rows;
-**Download selected** retrieves those files and **Download all new** skips
-unchanged, verified local copies in the selected working folder. **Choose folder…**
-changes that folder in both retrieval and graphs. Refresh after switching folders:
-a report downloaded into another folder is considered new here. Download status
-remains separated by verified source robot identity within each folder.
-Downloaded and validated reports appear automatically in the flight selector.
-Discovery, transfer, validation and parsing run outside the UI thread. Per-file
-and overall progress include transfer speed and an estimate when enough data
-has arrived. Use **Cancel transfer** to stop, or **Retry failed** to retry a
-failed/cancelled batch. Temporary partial files are discarded; retry restarts
-the file because a stable remote snapshot cannot be assumed.
+**Refresh reports** lists the recordings that the project does not hold yet, with date and size; tick **Show reports
+that are already in the project** to see all. **Download all new** or **Download selected** (Ctrl/Shift selects
+several) adds them to the robot's backup file, and they appear in the analysis list at once.
+**Cancel transfer** keeps what arrived. A report that failed stays in the list as new, with the reason.
 
-Retrieval only reads the robot's reports. A single persistent SSH/SFTP connection
-serves serialized requests and multiple files. Explicit refresh updates the
-listing, and reconnect invalidates it. Reports are separated by verified SSH
-host identity and the robot serial when readable. Download status compares
-remote path, size and modification time plus a SHA-256 check of the saved local
-file. SFTP does not provide a reliable remote content hash: a remote file
-replaced with identical size and modification time cannot be distinguished
-without downloading it again. Files are checked before and after transfer,
-validated as ZIP/telemetry, flushed to disk and published atomically. Existing
-valid files survive failed transfers. Only validated, registered files appear
-in the local library. Downloads stop on changed metadata, invalid data or disk
-errors; transient connection failures receive two retries with bounded backoff.
+Retrieval only reads the robot's reports. One SSH connection serves all requests. Explicit refresh updates the
+listing, and choosing another robot clears it. Whether a report is new is decided by
+remote path, size and modification time: a remote file
+replaced with identical size and time cannot be distinguished
+without downloading it again. Files are checked before and after transfer and
+validated as ZIP/telemetry before they are kept. Transient connection failures are retried with increasing delay for as
+long as files keep arriving.
 
 ### Transfer performance verification
 
@@ -405,8 +348,11 @@ requests of 32 KiB, or 1 MiB per window. Previously, logs used serial reads whil
 flights and backups pipelined 16 requests. The shared helper overlaps request
 waits without queueing an entire archive in memory. Growing logs still include
 appended bytes within the 64 MiB limit; recordings and archives retain strict
-size checks. Installation files use the same verified SFTP download; version 2 used SCP with a 256 KiB receive
-buffer and a 60-second idle timeout, allowing large files to keep progressing.
+size checks. With AsyncSSH, each connection has at most 64 such requests in flight, and files of 1 MiB and more are
+read over four connections at once: on a long link that loses packets, one connection crawls. On a simulated link with
+90 ms and 0.3 % loss, a 32 MiB backup took 14 s instead of 84 s. It does not help when a VPN carries everything in one TCP tunnel, as Talk2M
+does on port 443: a real 53 MiB backup took 68 s, as before. Installation files use the same verified SFTP download;
+version 2 used SCP with a 256 KiB receive buffer and a 60-second idle timeout, allowing large files to keep progressing.
 
 Run the reproducible offline comparison with:
 
@@ -505,13 +451,17 @@ for automated verification; tests use synthetic packets and a loopback robot.
 
 ## Connect
 
-1. Enter the robot IP (default **10.22.33.81**) and select the model. After connecting,
-   the app sets the model itself when the reported joint angles, TCP position and TCP
+**Connect robot** at the top right opens the robot panel over any page, and the page stays where it was. The chosen
+robot serves every page. To change robot, open the panel again and enter or pick another IP; a robot that was used
+before in this session comes with its own login. **Downloads only, no live view** chooses a robot without a live connection.
+
+1. Enter the robot IP. The model is under **More options**; after connecting,
+   the app sets it itself when the reported joint angles, TCP position and TCP
    offset fit exactly one size (UR5e/UR7e and UR10e/UR12e share dimensions, so within
    those pairs your selection is kept). The installation file does not name the model.
-2. Optionally enter an SSH password to retrieve its installation; the username defaults to **root**.
-   Empty fields show their defaults as hints. Leave them blank to use those values,
-   or type to override them. There is no default password.
+2. Optionally enter an SSH password, which downloads and the saved installation need; the username defaults to **root**.
+   Empty fields show their defaults as hints. There is no default password. Adding the password later does not
+   interrupt live data.
 3. Leave the installation name blank for `default.installation`, or enter a name
    with or without the `.installation` extension.
 4. Set the remote installation folder. It defaults to **/programs** as configured
@@ -717,8 +667,7 @@ affected script lines. Different values, limits, units and literal/estimated
 results stay separate. Larger text and grouped source-value tables make the
 report easier to scan; shared assumptions and references appear at the end.
 
-The Robot option uses the existing SSH credentials when available, or accepts an
-IP, SSH user and password in the report page. Choose where to save the download;
+The Robot option downloads from the chosen robot into the project's `Robot programs/<robot IP>` folder;
 a new folder preserves the robot's `/programs` hierarchy (with `/program` as a
 fallback). Only URP, script and installation sources are downloaded. Existing
 files and robot contents are preserved. SSH host verification and cancellable,

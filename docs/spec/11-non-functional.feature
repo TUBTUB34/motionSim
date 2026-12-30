@@ -4,7 +4,7 @@ Feature: Qualities that hold everywhere
   @safety @NFR-01
   Scenario: The robot is only read
     Then the application never sends motion, URScript or RTDE inputs
-    And the only things written to a robot are a private temporary backup folder and its archive
+    And nothing is written to a robot, not even temporarily
 
   @security @NFR-02
   Scenario: Credentials
@@ -18,7 +18,7 @@ Feature: Qualities that hold everywhere
 
   @security @NFR-04
   Scenario: Every SSH connection is verified
-    Then a second, faster connection must present the key already approved for the first
+    Then every further, faster connection must present the key already approved for the first
 
   @reliability @NFR-05
   Scenario: Saves are all or nothing
@@ -46,6 +46,8 @@ Feature: Qualities that hold everywhere
   @performance @NFR-09
   Scenario: Fast transfers on slow links
     Then downloads keep many reads in flight within a fixed memory bound
+    And large files are read over several connections, so lost packets slow down only a part
+    And folders are listed side by side
     And text and uncompressed archives are compressed on the wire
     And if the fast path is unavailable, the standard one is used and named
 

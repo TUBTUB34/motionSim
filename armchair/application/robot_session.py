@@ -1,6 +1,7 @@
 """One verified robot for many requests: a dropped connection is reopened, but never to another robot."""
 from contextlib import contextmanager
 
+from armchair.application.archives import robot_folder_name
 from armchair.application.ports import SERIAL_PATH
 
 RETRY_DELAYS = (.25, .5)
@@ -21,6 +22,11 @@ class RobotSession:
         self._robot_files, self._credentials, self._opened = robot_files, credentials, opened
         self._remote = self._job = None
         self.fingerprint = self.serial = ''
+
+    @property
+    def robot(self):
+        """The name that stands for this robot in archives and manifests."""
+        return robot_folder_name(self.fingerprint, self.serial)
 
     @property
     def is_open(self):

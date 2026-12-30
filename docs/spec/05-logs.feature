@@ -6,7 +6,7 @@ Feature: Analyse robot logs
     When I fetch the log
     Then the current log and its rotated ".bak" are downloaded read-only and combined into one timeline
     And overlapping incidents are counted once, and robot sessions stay separate
-    And progress shows the file, size and speed
+    And progress shows the files, size and speed
 
   @LOG-02
   Scenario: No rotated log
@@ -15,10 +15,10 @@ Feature: Analyse robot logs
     But when the current log is missing, or any other error occurs, the fetch fails and the previous analysis stays
 
   @LOG-03
-  Scenario: Keep a copy
-    When I choose to save the downloaded logs
-    Then the pair is saved as original bytes, both or neither
-    And if saving fails, the previous files are restored and the analysis still loads
+  Scenario: Logs that the project holds
+    When a backup or an earlier fetch saved the logs of a robot
+    Then I can open them without downloading, and the newest opens by itself when I first visit Logs
+    And a fetched log is added to the robot's backup file, or starts one under the name that a backup would have
 
   @LOG-04
   Scenario: Open local logs

@@ -16,11 +16,11 @@ ADAPTERS = {
     'read_bounded': 'files:read_bounded',
     'discover_recordings': 'recordings:discover_recordings',
     'load_recording': 'recordings:load_recording',
+    'recorded_program': 'recordings:recorded_program',
     'validate_recording': 'recordings:validate_recording',
     'write_csv': 'csv_file:write_csv',
     'load_logs': 'log_files:load_logs',
     'with_partner': 'log_files:with_partner',
-    'save_log_pair': 'log_files:save_log_pair',
     'load_checklist': 'checklist_file:load_checklist',
     'save_checklist': 'checklist_file:save_checklist',
     'export_checklist_csv': 'checklist_file:export_checklist_csv',
@@ -45,8 +45,8 @@ def build_services(*, preferences_path=None, workspace=None, legacy=None, trust_
     from armchair.adapters.recording_file import RecordingFile
     from armchair.adapters.rtde import RTDEClient
     from armchair.adapters.ssh.session import SshRobotFiles
+    from armchair.application.archives import Archives
     from armchair.application.capture import LiveCapture
-    from armchair.application.flights import FlightLibrary
     from armchair.application.jobs import Jobs
     from armchair.application.mountings import Mountings
     from armchair.application.playback import Playback
@@ -67,7 +67,7 @@ def build_services(*, preferences_path=None, workspace=None, legacy=None, trust_
     adapters = SimpleNamespace(**{name: _lazy(target) for name, target in ADAPTERS.items()})
     projects = Workspace(preferences, root=workspace, legacy=legacy)
     services = Services(jobs=jobs, preferences=preferences, workspace=projects, link=link, capture=capture,
-                        playback=Playback(), flights=FlightLibrary(projects, jobs, adapters.discover_recordings),
+                        playback=Playback(), archives=Archives(projects, adapters.atomic_file),
                         mountings=mountings, view=ViewOptions(), robot_files=robot_files, adapters=adapters)
     services.workspace.busy = services.work_in_progress
     link.remember = services.remember_address

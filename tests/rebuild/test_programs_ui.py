@@ -10,7 +10,7 @@ from armchair.application.robot_link import make_settings
 from armchair.desktop.program_panels import ALL_CHECKS
 from armchair.domain.program_checks import CATEGORIES, MANUAL, REVIEW
 from armchair.domain.program_review import AUTO, OTHER
-from tests.rebuild.fakes import PASSWORD, FakeClient, FakeRemote, FakeRobotFiles, needs_window, open_shell, run_window
+from tests.rebuild.fakes import PASSWORD, FakeClient, FakeRemote, FakeRobotFiles, choose_robot, needs_window, open_shell, run_window
 from tests.spec import proves
 
 DIALOG = 'armchair.desktop.pages.programs.filedialog.'
@@ -168,30 +168,16 @@ class ProgramsPageTests(unittest.TestCase):
         self.assertIn('report saved', self.page.status.get())
         self.assertTrue((self.folder / 'report.pdf').read_bytes().startswith(b'%PDF'))
 
-    @proves('PRG-02', 'CON-06')
-    def test_offline_programs_are_pulled_with_typed_details_into_a_chosen_folder(self):
+    @proves('PRG-02', 'CON-06', 'WRK-05')
+    def test_the_chosen_robot_is_pulled_into_the_project(self):
         self.page.source.set('Robot')
         self.page.change_source()
-        with patch(DIALOG + 'askdirectory', return_value=str(self.folder)) as ask:
-            self.page.load_button.invoke()
-            ask.assert_not_called()
-            self.assertIn('valid robot IP', self.page.status.get())
-            self.page.connection.ip.set('192.0.2.5')
-            self.page.connection.password.set(PASSWORD)
-            self.page.load_button.invoke()
+        self.page.load_button.invoke()
+        self.assertIn('Choose a robot', self.page.status.get())
+        self.assertTrue(self.shell.robot_panel.shown)
+        choose_robot(self.services)
+        self.page.load_button.invoke()
         self.assertEqual(self.disabled(self.page.source_choice, self.page.cancel_button), [True, False])
-        self.assertTrue(run_window(self.shell, lambda: self.page.pairs and self.page.job is None))
-        snapshot, = self.folder.iterdir()
-        self.assertEqual(self.page.folder.get(), str(snapshot))
-        self.choose()
-        self.assertEqual(self.page.review.counts, {'movel': 1})
-
-    @proves('CON-06', 'WRK-05')
-    def test_a_connected_robot_is_pulled_into_the_project_without_asking(self):
-        self.services.link.connect(make_settings('192.0.2.5', password=PASSWORD))
-        with patch(DIALOG + 'askdirectory') as ask:
-            self.page.load_button.invoke()
-        ask.assert_not_called()
         self.assertTrue(run_window(self.shell, lambda: self.page.pairs and self.page.job is None))
         self.assertEqual(Path(self.page.folder.get()).parent,
                          (self.services.workspace.path('programs') / '192.0.2.5').resolve())
@@ -242,7 +228,7 @@ class ProgramsPageTests(unittest.TestCase):
         self.scan()
         self.choose()
         self.page.source.set('Robot')
-        self.page.connection.grid()
+        self.page.robot.grid()
         self.shell.root.geometry('1120x740')
         page, controls = self.page, (self.page.export_button, self.page.advanced_button, self.page.cancel_button,
                                      self.page.run_button, self.page.programs)

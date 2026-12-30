@@ -53,11 +53,7 @@ class ArchitectureTests(unittest.TestCase):
 
     @proves('NFR-01')
     def test_nothing_can_command_the_robot(self):
-        """No URScript/dashboard ports, no RTDE input packages, and only the backup archive runs a remote command."""
-        commands = []
+        """No URScript/dashboard ports, no RTDE input packages, and no remote command at all."""
         for path in ROOT.rglob('*.py'):
             text = path.read_text(encoding='utf-8')
-            relative = path.relative_to(ROOT).as_posix()
-            self.assertNotRegex(text, r'\b(30001|30002|30003|29999)\b', relative)
-            commands += [relative] * text.count('exec_command(')
-        self.assertEqual(commands, ['adapters/ssh/session.py'])
+            self.assertNotRegex(text, r'\b(30001|30002|30003|29999)\b|exec_command\(', path.relative_to(ROOT).as_posix())

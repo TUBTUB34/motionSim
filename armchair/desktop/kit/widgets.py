@@ -3,7 +3,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from armchair.application.robot_link import DEFAULT_USERNAME
+from armchair.application.jobs import Refused
 
 
 def observe(widget, signal, listener):
@@ -36,6 +36,11 @@ class HintEntry(ttk.Entry):
         self._trace = textvariable.trace_add('write', self._show_hint)
         self._show_hint()
 
+    def configure(self, cnf=None, **options):
+        if 'state' in options:
+            self._hint.state(['disabled' if options['state'] == 'disabled' else '!disabled'])
+        return super().configure(cnf, **options)
+
     def _show_hint(self, *_):
         if self._variable.get():
             self._hint.place_forget()
@@ -65,62 +70,36 @@ class AddressField(ttk.Combobox):
         super().destroy()
 
 
-class ConnectionForm(ttk.Frame):
-    """Robot address and SSH login for a page that downloads.
+class RobotLine(ttk.Frame):
+    """Names the robot that a page downloads from (CON-06). ``stacked`` puts the button below, for a sidebar."""
 
-    While a robot is connected the fields are hidden and its identity is used (CON-06); offline they are shown.
-    ``stacked`` puts one field per row, for a sidebar panel.
-    """
     def __init__(self, parent, services, *, stacked=False):
         surface = 'Panel.' if stacked else ''
         super().__init__(parent, style=f'{surface}TFrame')
-        self._link = services.link
-        saved = services.preferences.addresses
-        self.ip = tk.StringVar(value=saved[0] if saved else '')
-        self.username = tk.StringVar(value=DEFAULT_USERNAME)
-        self.password = tk.StringVar()
-        self.columnconfigure(0, weight=1)
-        self._shared = ttk.Label(self, style=f'Muted.{surface}TLabel', wraplength=250 if stacked else 800)
-        self._fields = ttk.Frame(self, style=f'{surface}TFrame')
-        self._entries = (AddressField(self._fields, services, textvariable=self.ip, width=16),
-                         ttk.Entry(self._fields, textvariable=self.username, width=12),
-                         ttk.Entry(self._fields, textvariable=self.password, width=18, show='•'))
-        for column, (caption, entry) in enumerate(zip(('Robot IP', 'SSH user', 'Password'), self._entries)):
-            label = ttk.Label(self._fields, text=caption, style=f'{surface}TLabel')
-            if stacked:
-                label.pack(anchor='w', pady=(3, 2))
-                entry.pack(fill='x')
-                continue
-            label.grid(row=0, column=column * 2, padx=(0, 6))
-            entry.grid(row=0, column=column * 2 + 1, padx=(0, 12), sticky='ew')
-            self._fields.columnconfigure(column * 2 + 1, weight=1)
-        self._disconnect = self._link.changed.connect(self._sync)
+        self._services = services
+        self.text = ttk.Label(self, style=f'{surface}TLabel', wraplength=220 if stacked else 700)
+        self.text.pack(**({'anchor': 'w', 'pady': (0, 6)} if stacked else {'side': 'left'}))
+        self.button = ttk.Button(self, command=services.choose_robot)
+        self.button.pack(**({'fill': 'x'} if stacked else {'side': 'left', 'padx': 12}))
+        observe(self, services.link.changed, self._sync)
         self._sync()
 
     def credentials(self):
-        """The identity to use now. Raises Refused or ValueError with a message for the user."""
-        return self._link.credentials(self.ip.get(), self.username.get(), self.password.get())
+        """The login to use now. Without one, the robot panel opens and Refused says what is missing."""
+        try:
+            return self._services.link.credentials()
+        except Refused as reason:
+            self._services.choose_robot(str(reason))
+            raise
 
     def set_enabled(self, enabled):
-        for entry in self._entries:
-            entry.configure(state='normal' if enabled else 'disabled')
+        self.button.configure(state='normal' if enabled else 'disabled')
 
     def _sync(self):
-        if self._link.active:
-            settings = self._link.settings
-            text = f'Using simulator connection: {settings.ip} · {settings.username}'
-            if not settings.password:
-                text += '\nAdd an SSH password in Simulator → Connection to download files.'
-            self._shared.configure(text=text)
-            self._fields.grid_remove()
-            self._shared.grid(row=0, column=0, sticky='w')
-        else:
-            self._shared.grid_remove()
-            self._fields.grid(row=0, column=0, sticky='ew')
-
-    def destroy(self):
-        self._disconnect()
-        super().destroy()
+        settings = self._services.link.settings
+        self.text.configure(text=f'Robot {settings.ip}' + ('' if settings.password else ' · no SSH password')
+                            if settings else 'No robot chosen')
+        self.button.configure(text='Change robot…' if settings else 'Choose robot…')
 
 
 class JobProgress(ttk.Progressbar):

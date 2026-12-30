@@ -12,6 +12,7 @@ import unittest
 from types import SimpleNamespace
 
 from armchair.application.jobs import Cancelled
+from armchair.application.robot_link import make_settings
 
 PASSWORD = 'robot-secret'
 
@@ -75,7 +76,8 @@ class FakeRemote:
         self.errors = {}
         self.fingerprint = fingerprint
         self.before_download = lambda path: None
-        self.downloads, self.archives, self.removed, self.calls = [], [], [], []
+        self.downloads, self.calls = [], []
+        self.links = {}  # path -> target
         self.connections = 0
         self.open = False
         self.job = None
@@ -98,13 +100,16 @@ class FakeRemote:
     def close(self):
         self.open = False
 
-    def _attributes(self, path):
+    def _attributes(self, path, link=False):
         self.job.check()
         if not self.open:
             raise ConnectionError('Robot connection lost.')
         if path in self.errors:
             raise self.errors[path]
         name = posixpath.basename(path)
+        if link and path in self.links:
+            return SimpleNamespace(filename=name, st_mode=stat.S_IFLNK | 0o777, st_size=0, st_mtime=0)
+        path = self.links.get(path, path)
         if path in self.files:
             return SimpleNamespace(filename=name, st_mode=stat.S_IFREG | 0o644, st_size=len(self.files[path]),
                                    st_mtime=self.mtimes[path])
@@ -116,15 +121,20 @@ class FakeRemote:
         self.calls.append(('stat', path))
         return self._attributes(path)
 
-    lstat = stat
+    def lstat(self, path):
+        return self._attributes(path, link=True)
+
+    def readlink(self, path):
+        return self.links[path]
 
     def listdir(self, path):
         self.calls.append(('listdir', path))
         self._attributes(path)
         prefix = path.rstrip('/') + '/'
-        names = dict.fromkeys(other[len(prefix):].split('/')[0] for other in self.files if other.startswith(prefix))
+        names = dict.fromkeys(other[len(prefix):].split('/')[0] for other in (*self.files, *self.links)
+                              if other.startswith(prefix))
         for name in names:
-            yield self._attributes(prefix + name)
+            yield self._attributes(prefix + name, link=True)
 
     def read(self, path, limit):
         self._attributes(path)
@@ -154,24 +164,14 @@ class FakeRemote:
         for item in items:
             function(item)
 
-    def make_archive(self, sources, folder):
-        """The default archive content is just the source list; tests that need a real tar replace this method."""
-        path = f'{folder}/backup.tar'
-        self.write(path, ('\n'.join(sources)).encode())
-        self.archives.append((tuple(sources), path))
-        return []
-
-    def remove_archive(self, path):
-        self._attributes(path)
-        del self.files[path]
-        self.removed.append(path)
-
 
 class FakeRobotFiles:
-    """application.ports.RobotFiles over one FakeRemote. Set ``refuse`` to an exception to fail connecting."""
+    """application.ports.RobotFiles over one FakeRemote, or over one per address in ``remotes``, where nothing answers
+    at other addresses. Set ``refuse`` to an exception to fail connecting."""
 
-    def __init__(self, remote=None):
+    def __init__(self, remote=None, remotes=None):
         self.remote = remote or FakeRemote()
+        self.remotes = remotes
         self.refuse = None
         self.credentials = []
 
@@ -179,13 +179,17 @@ class FakeRobotFiles:
         job.check()
         if self.refuse:
             raise self.refuse
-        if expect and expect != self.remote.fingerprint:
+        remote = self.remotes[credentials.ip] if self.remotes else self.remote
+        if expect and expect != remote.fingerprint:
             raise ValueError('Robot identity changed. Reconnect from the application before retrying.')
         self.credentials.append(credentials)
-        self.remote.connections += 1
-        self.remote.open = True
-        self.remote.attach(job)
-        return self.remote
+        remote.connections += 1
+        remote.open = True
+        remote.attach(job)
+        return remote
+
+    def reachable(self, ip):
+        return self.remotes is None or ip in self.remotes
 
     @staticmethod
     def transient(error):
@@ -262,6 +266,11 @@ def open_shell(robot_files=None, open_client=None):
                 for page in shell.pages.values():
                     page.unsaved = lambda: None
                 shell.close()
+
+
+def choose_robot(services, ip='192.0.2.5', password=PASSWORD):
+    """Make a robot the one that pages download from, without a live connection."""
+    services.link.choose(make_settings(ip, password=password))
 
 
 def widgets(parent, kind):

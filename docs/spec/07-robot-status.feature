@@ -13,8 +13,7 @@ Feature: Robot Status report
   Scenario: Collect from the robot
     When I collect from a robot
     Then files the project already holds are reused when they match the robot's
-    And only missing or changed files are downloaded
-    And with nothing saved, one backup archive is downloaded into Backups
+    And only missing or changed files are downloaded, into the robot's backup file
     And a manifest records the source identity and coverage
 
   @STA-03
